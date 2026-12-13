@@ -1178,6 +1178,19 @@ def imagem_para_pdf(dados, largura, altura):
     return pdf
 
 
+LADO_MAX_PREVIA = 2400
+
+
+def dpi_da_previa(pg, dpi=96):
+    """Baixa o dpi da previa quando a pagina e grande demais.
+
+    Tem PDF com pagina de metros (9921 x 14031 pontos): a 96 dpi a previa passa de 700 MB
+    e o celular trava. O editor desenha em pontos, entao a resolucao da previa e livre.
+    """
+    lado = max(pg.rect.width, pg.rect.height)
+    return max(1, min(int(dpi), int(LADO_MAX_PREVIA * 72 // lado)))
+
+
 def previa_de(dados, pagina=0, dpi=96):
     """PNG de UMA pagina, sem nome nenhum — o fundo em que o editor desenha.
 
@@ -1193,6 +1206,8 @@ def previa_de(dados, pagina=0, dpi=96):
     else:
         doc = fitz.open(stream=dados, filetype="pdf")
     n = max(0, min(int(pagina), doc.page_count - 1))
+    if not imagem:
+        dpi = dpi_da_previa(doc[n], dpi)
     png = doc[n].get_pixmap(dpi=dpi).tobytes("png")
     largura, altura = doc[n].rect.width, doc[n].rect.height
     doc.close()
