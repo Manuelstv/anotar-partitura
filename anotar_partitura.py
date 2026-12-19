@@ -429,8 +429,14 @@ def glifos_de_contorno(caminhos, sistemas):
         x_clave = min((c["x1"] for c in claves), default=None)
         cabecas = [c for c in aqui
                    if CABECA_W[0] <= c["w"] / esp <= CABECA_W[1]
-                   and CABECA_H[0] <= c["h"] / esp <= CABECA_H[1] and c["curvas"]
-                   and (x_clave is None or (c["x0"] + c["x1"]) / 2 > x_clave)]
+                   and CABECA_H[0] <= c["h"] / esp <= CABECA_H[1] and c["curvas"]]
+        # Trava: o lixo antes da clave sao 1 ou 2 manchas. Se fosse apagar mais que isso,
+        # a "clave" provavelmente e um grupo de notas alto no meio da linha (a clave de
+        # verdade nao foi reconhecida), e apagar levaria notas reais junto.
+        if x_clave is not None:
+            depois = [c for c in cabecas if (c["x0"] + c["x1"]) / 2 > x_clave]
+            if len(cabecas) - len(depois) <= 3:
+                cabecas = depois
         if not cabecas:
             continue
         larg_nota = sorted(c["w"] for c in cabecas)[len(cabecas) // 2]
