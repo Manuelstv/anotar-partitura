@@ -602,6 +602,9 @@ def _arco_entre(limpo, cabs, cy, c0, c1, esp, lado):
     fora = np.abs(trilha - np.median(viz, axis=1)) > LIG_DESVIO * esp
     if fora.mean() > LIG_FORA:
         return None
+    # Nao exige curvatura de proposito. Em 44 PDFs, pedir o meio do arco mais longe da
+    # cabeca que as pontas perdeu 9 ligaduras verdadeiras sem evitar nenhum falso alarme:
+    # a ligadura curta e quase reta em pixel.
     return True
 
 

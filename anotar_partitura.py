@@ -982,9 +982,13 @@ def ler_notas(pg, sistema, com_pausas=False, dados=None, com_repeticoes=False,
         if fim["alt"] != ini["alt"]:
             if b["ini_escrito"]:
                 continue
-            # o acidente atravessa a quebra de linha pela ligadura
-            ini["alt"], ini["nome"] = fim["alt"], fim["nome"]
-            ini["midi"] = midi_de(ini["idx"], ini["alt"])
+            # o acidente atravessa a quebra de linha pela ligadura, e segue pela cadeia
+            # de notas ligadas logo depois (a analise le o acidente delas)
+            k = b["i0"]
+            while k <= b["i1"] and (k == b["i0"] or rotulos[k]["ligada"]):
+                rotulos[k]["alt"], rotulos[k]["nome"] = fim["alt"], fim["nome"]
+                rotulos[k]["midi"] = midi_de(rotulos[k]["idx"], fim["alt"])
+                k += 1
         ini["ligada"], ini["texto"] = True, ""
         fim["dur_total"] += ini["dur_total"]
         if not fim["ligada"] and not fim["texto"].endswith("_"):
