@@ -524,6 +524,10 @@ def _par_de_sustenidos(limpo, c, esp):
         partes.append({"x0": float(x0 + xa), "x1": float(x0 + xb), "y0": float(y0 + ya),
                        "y1": float(y0 + yb), "w": float(xb - xa), "h": float(yb - ya),
                        "curvas": 1, "simbolo": '#'})
+    # cada metade tem de ter largura de acidente, senao `glifos_de_contorno` descarta
+    # uma so e a armadura sai com um sustenido a menos, sem aviso
+    if not all(ACC_W[0] <= q["w"] / esp <= ACC_W_LARGO for q in partes):
+        return None
     return partes
 
 
@@ -548,7 +552,7 @@ def separar_acidentes(caminhos, limpo, esp):
                 continue
         if w <= 0.40 and 2.0 <= h <= ACC_H_ALTO:
             for j, d in enumerate(caminhos):
-                if (j == i or j in usados or d["h"] / esp > 1.6
+                if (j == i or j in usados or d["h"] / esp > 1.6 or d["w"] / esp < 0.3
                         or not -0.1 * esp <= d["x0"] - c["x1"] <= 0.15 * esp
                         or abs(d["y1"] - c["y1"]) > 0.35 * esp):
                     continue
@@ -576,7 +580,7 @@ def tirar_pausas(caminhos, limpo, esp):
     em 60 PDFs: nenhuma pausa e reconhecida como acidente pela contagem de hastes.
     """
     return [c for c in caminhos
-            if not (ACC_W[0] <= c["w"] / esp <= ACC_W[1]
+            if c.get("simbolo") or not (ACC_W[0] <= c["w"] / esp <= ACC_W[1]
                     and ACC_H[0] * 0.8 <= c["h"] / esp <= ACC_H[1]
                     and not _tem_vertical_longa(limpo, c)
                     and simbolo_do_acidente(limpo, c) is None)]
