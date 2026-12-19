@@ -406,6 +406,7 @@ CABECA_H = (0.80, 1.35)
 ACC_W = (0.50, 1.20)
 ACC_H = (2.20, 3.10)
 ACC_H_ALTO = 3.40       # teto para o acidente que o modo imagem ja reconheceu
+ACC_W_LARGO = 1.25      # idem, largura, so para o sustenido reconhecido pelo modo imagem
 CURVAS_VAZIA = 14        # cabeca vazada tem contorno de fora E de dentro: o dobro de curvas
 PONTO_D = (0.22, 0.60)   # ponto de aumento: redondinho, menos de meio espaco
 
@@ -462,11 +463,18 @@ def glifos_de_contorno(caminhos, sistemas):
                            "x": (c["x0"] + c["x1"]) / 2, "y": (c["y0"] + c["y1"]) / 2,
                            "x0": c["x0"], "x1": c["x1"], "y0": c["y0"], "y1": c["y1"]})
 
-        x_primeira = min(c["x0"] for c in cabecas)
+        # Onde a armadura acaba: na primeira nota. A letra da musica embaixo da pauta tem
+        # cara de cabeca (o "o" e o "a"), e quando ela comecava antes dos sustenidos,
+        # nenhum deles entrava na armadura. Nota de verdade nao passa de 3 linhas
+        # suplementares abaixo (3 espacos); a letra fica a 3,6 ou mais.
+        perto = [c for c in cabecas
+                 if topo - 4.0 * esp < (c["y0"] + c["y1"]) / 2 < base + 3.25 * esp]
+        x_primeira = min(c["x0"] for c in (perto or cabecas))
         for c in aqui:
             # o modo imagem ja reconheceu o simbolo: aceita acidente um pouco mais alto
             teto = ACC_H_ALTO if c.get("simbolo") else ACC_H[1]
-            if not (ACC_W[0] <= c["w"] / esp <= ACC_W[1]
+            largo = ACC_W_LARGO if c.get("simbolo") == '#' else ACC_W[1]
+            if not (ACC_W[0] <= c["w"] / esp <= largo
                     and ACC_H[0] <= c["h"] / esp <= teto):
                 continue
             cy = (c["y0"] + c["y1"]) / 2

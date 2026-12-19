@@ -353,6 +353,7 @@ def cabecas(cena, vert_haste):
 ACC_W = (0.50, 1.20)     # faixa de acidente em `glifos_de_contorno`, replicada aqui
 ACC_H = (2.20, 3.10)
 ACC_H_ALTO = 3.40        # teto para acidente que a contagem de hastes reconhece
+ACC_W_LARGO = 1.25       # teto de largura, so para o que a contagem diz que e sustenido
 
 
 def blobs(limpo, esp):
@@ -477,6 +478,98 @@ def simbolo_do_acidente(limpo, c):
     return None
 
 
+def _aparar(limpo, x0, x1, y0, y1):
+    """Caixa justa da tinta dentro do retangulo, no formato de mancha (ou None)."""
+    sub = limpo[int(y0):int(y1), int(x0):int(x1)]
+    ys, xs = np.nonzero(sub)
+    if not len(ys):
+        return None
+    a, b = x0 + xs.min(), x0 + xs.max() + 1
+    c, d = y0 + ys.min(), y0 + ys.max() + 1
+    return {"x0": float(a), "x1": float(b), "y0": float(c), "y1": float(d),
+            "w": float(b - a), "h": float(d - c), "curvas": 1}
+
+
+def _par_de_sustenidos(limpo, c, esp):
+    """Dois sustenidos encostados -> as duas caixas, ou None.
+
+    Um corte vertical nao separa os dois: as barrinhas de um avancam por cima do outro.
+    O que separa sao as HASTES: cada sustenido tem duas, de ~2,6 espacos. Bequadro tambem
+    tem duas, mas de ~2,0, e fica de fora pelo comprimento minimo de 2,2.
+    """
+    x0, y0 = int(c["x0"]), int(c["y0"])
+    sub = limpo[y0:int(c["y1"]), x0:int(c["x1"])]
+    hastes, atual = [], None
+    for k, col in enumerate(sub.T):
+        melhor = (0, 0)                            # (comprimento, fim) da maior corrida
+        corr = 0
+        for j, v in enumerate(col):
+            corr = corr + 1 if v else 0
+            if corr > melhor[0]:
+                melhor = (corr, j + 1)
+        if melhor[0] >= 2.2 * esp:
+            topo, fim = melhor[1] - melhor[0], melhor[1]
+            if atual and atual[1] == k - 1:
+                atual[1] = k
+                atual[2], atual[3] = min(atual[2], topo), max(atual[3], fim)
+            else:
+                atual = [k, k, topo, fim]
+                hastes.append(atual)
+    if len(hastes) != 4:
+        return None
+    meio = (hastes[1][1] + hastes[2][0]) / 2
+    partes = []
+    for a, b, xa, xb in ((hastes[0], hastes[1], 0, meio), (hastes[2], hastes[3], meio, sub.shape[1])):
+        ya, yb = min(a[2], b[2]), max(a[3], b[3])
+        partes.append({"x0": float(x0 + xa), "x1": float(x0 + xb), "y0": float(y0 + ya),
+                       "y1": float(y0 + yb), "w": float(xb - xa), "h": float(yb - ya),
+                       "curvas": 1, "simbolo": '#'})
+    # cada metade tem de ter largura de acidente, senao `glifos_de_contorno` descarta
+    # uma so e a armadura sai com um sustenido a menos, sem aviso
+    if not all(ACC_W[0] <= q["w"] / esp <= ACC_W_LARGO for q in partes):
+        return None
+    return partes
+
+
+def separar_acidentes(caminhos, limpo, esp):
+    """Desfaz dois defeitos de impressao que escondiam acidentes da armadura.
+
+    Dois sustenidos encostados viram UMA mancha de ~2 x 4,4 espacos, que nao tem tamanho
+    de acidente: a armadura perdia os dois (Sambrass, re maior lido como do maior). Separa
+    pelas hastes (`_par_de_sustenidos`).
+
+    O bemol pode sair partido em haste (~0,3 de largura) e barriga (~0,5 x 1,2) quando a
+    linha da pauta que os ligava e apagada. Junta os dois se, juntos, forem bemol.
+    """
+    out, usados = [], set()
+    for i, c in enumerate(caminhos):
+        w, h = c["w"] / esp, c["h"] / esp
+        if 1.6 <= w <= 2.5 and 3.0 <= h <= 5.0:
+            partes = _par_de_sustenidos(limpo, c, esp)
+            if partes:
+                out += partes
+                usados.add(i)
+                continue
+        if w <= 0.40 and 2.0 <= h <= ACC_H_ALTO:
+            for j, d in enumerate(caminhos):
+                if (j == i or j in usados or d["h"] / esp > 1.6 or d["w"] / esp < 0.3
+                        or not -0.1 * esp <= d["x0"] - c["x1"] <= 0.15 * esp
+                        or abs(d["y1"] - c["y1"]) > 0.35 * esp):
+                    continue
+                u = _aparar(limpo, c["x0"], d["x1"], min(c["y0"], d["y0"]),
+                            max(c["y1"], d["y1"]))
+                if u and u["w"] / esp <= 1.0 and simbolo_do_acidente(limpo, u) == 'b':
+                    out.append(u)
+                    usados.update((i, j))
+                    break
+            if i in usados:
+                continue
+        out.append(c)
+    # o pedaco usado numa juncao pode ter entrado na lista antes de ser usado
+    fora = {id(caminhos[j]) for j in usados}
+    return [c for c in out if id(c) not in fora]
+
+
 def tirar_pausas(caminhos, limpo, esp):
     """Descarta manchas com tamanho de acidente que nao tenham haste vertical.
 
@@ -487,7 +580,7 @@ def tirar_pausas(caminhos, limpo, esp):
     em 60 PDFs: nenhuma pausa e reconhecida como acidente pela contagem de hastes.
     """
     return [c for c in caminhos
-            if not (ACC_W[0] <= c["w"] / esp <= ACC_W[1]
+            if c.get("simbolo") or not (ACC_W[0] <= c["w"] / esp <= ACC_W[1]
                     and ACC_H[0] * 0.8 <= c["h"] / esp <= ACC_H[1]
                     and not _tem_vertical_longa(limpo, c)
                     and simbolo_do_acidente(limpo, c) is None)]
@@ -740,14 +833,21 @@ def coletar_da_imagem(img, com_ritmo=False, metricas=None):
     # haste vizinha — medi 7 px (0,72 espaco) numa pagina do The-chicken, contra o limite
     # de 3,4 px. Eram 4 notas perdidas com a haste ali, encostando, visivel.
     vert_haste = verticais(cena["bin"], esp, larg_max=LARG_HASTE, alt_min=ALT_HASTE_MIN)
-    outros = tirar_pausas(blobs(cena["limpo"], esp), cena["limpo"], esp)
+    outros = separar_acidentes(blobs(cena["limpo"], esp), cena["limpo"], esp)
+    outros = tirar_pausas(outros, cena["limpo"], esp)
     for c in outros:
+        if c.get("simbolo"):
+            continue                # par de sustenidos ja separado pelas hastes
         # ate ACC_H_ALTO: em print o sustenido mede ate ~3,1 espacos (o do Sambrass, 3,12),
         # e passava do teto de 3,10 por um fio. Quem decide se e acidente e a contagem de
         # hastes; o teto mais alto so vale para quem ela reconhece.
-        if (ACC_W[0] <= c["w"] / esp <= ACC_W[1]
+        if (ACC_W[0] <= c["w"] / esp <= ACC_W_LARGO
                 and ACC_H[0] <= c["h"] / esp <= ACC_H_ALTO):
             c["simbolo"] = simbolo_do_acidente(cena["limpo"], c)
+            # sustenido impresso mede ate 1,22 espaco de largura; mais largo que 1,20,
+            # so ele: bemol e bequadro sao estreitos, e cabeca com haste passaria
+            if c["w"] / esp > ACC_W[1] and c["simbolo"] != '#':
+                c["simbolo"] = None
     outros = tirar_margem(outros, cena)
     # O bojo do bemol tem cara de cabeca e tem haste: virava nota falsa logo depois da
     # clave, antes dos bemois da armadura, e a armadura inteira era ignorada. Cabeca de
