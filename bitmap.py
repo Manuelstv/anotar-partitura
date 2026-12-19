@@ -352,6 +352,7 @@ def cabecas(cena, vert_haste):
 
 ACC_W = (0.50, 1.20)     # faixa de acidente em `glifos_de_contorno`, replicada aqui
 ACC_H = (2.20, 3.10)
+ACC_H_ALTO = 3.40        # teto para acidente que a contagem de hastes reconhece
 
 
 def blobs(limpo, esp):
@@ -676,6 +677,24 @@ def ligaduras(cena, cabs):
     return out
 
 
+def tirar_margem(caminhos, cena):
+    """Descarta o que fica a esquerda do comeco das linhas da pauta.
+
+    Ali nao mora nota, clave nem armadura: e margem. O Sambrass escreve o nome da musica
+    na vertical nessa faixa, e as letras viravam cabeca e clave falsas. A cabeca falsa
+    ganhava nome solto; a clave falsa fazia a armadura parecer longe demais da clave e
+    ser ignorada (a linha toda saia sem o sustenido ou o bemol).
+    """
+    # o comeco da pauta mais a esquerda da pagina, sem olhar altura: a letra da margem
+    # pode ficar acima ou abaixo da pauta e ainda assim cair na faixa dela
+    xs = [x0 for s in cena["sistemas"] for y, x0, _ in cena["horiz"]
+          if s[0] - 1 <= y <= s[-1] + 1]
+    if not xs:
+        return caminhos
+    x_ini = min(xs)
+    return [c for c in caminhos if c["x1"] >= x_ini]
+
+
 # -------------------------------------------------------------------- cena
 def preparar(img, pautas=None):
     """Imagem -> {bin, limpo, sistemas, esp, horiz, W, H} ou None se nao houver pauta."""
@@ -723,10 +742,20 @@ def coletar_da_imagem(img, com_ritmo=False, metricas=None):
     vert_haste = verticais(cena["bin"], esp, larg_max=LARG_HASTE, alt_min=ALT_HASTE_MIN)
     outros = tirar_pausas(blobs(cena["limpo"], esp), cena["limpo"], esp)
     for c in outros:
+        # ate ACC_H_ALTO: em print o sustenido mede ate ~3,1 espacos (o do Sambrass, 3,12),
+        # e passava do teto de 3,10 por um fio. Quem decide se e acidente e a contagem de
+        # hastes; o teto mais alto so vale para quem ela reconhece.
         if (ACC_W[0] <= c["w"] / esp <= ACC_W[1]
-                and ACC_H[0] <= c["h"] / esp <= ACC_H[1]):
+                and ACC_H[0] <= c["h"] / esp <= ACC_H_ALTO):
             c["simbolo"] = simbolo_do_acidente(cena["limpo"], c)
-    cabs = cabecas(cena, vert_haste)
+    outros = tirar_margem(outros, cena)
+    # O bojo do bemol tem cara de cabeca e tem haste: virava nota falsa logo depois da
+    # clave, antes dos bemois da armadura, e a armadura inteira era ignorada. Cabeca de
+    # verdade fica AO LADO do acidente dela, nunca com o centro dentro dele.
+    acidentes = [c for c in outros if c.get("simbolo")]
+    cabs = [h for h in tirar_margem(cabecas(cena, vert_haste), cena)
+            if not any(a["x0"] < (h["x0"] + h["x1"]) / 2 < a["x1"]
+                       and a["y0"] < (h["y0"] + h["y1"]) / 2 < a["y1"] for a in acidentes)]
     caminhos = cabs + tirar_formula(outros, cena["sistemas"], esp)
     formas =[{"x": (c["x0"] + c["x1"]) / 2, "y": (c["y0"] + c["y1"]) / 2,
                "x0": c["x0"], "x1": c["x1"], "y0": c["y0"], "y1": c["y1"]}

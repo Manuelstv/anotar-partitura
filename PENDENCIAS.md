@@ -25,6 +25,12 @@ certas dentro da linha, 0 falso alarme. **Falta:** a ligadura partida na quebra 
 acerta só 1 de 5. A metade que chega na linha de baixo corre em cima de uma linha da pauta,
 e `limpar` apaga a linha junto com o arco.
 
+**Armadura no modo imagem (2026-12-19):** margem, bojo de bemol e bolinha da clave não
+viram mais cabeça falsa, e o sustenido de 3,1 espaços é aceito. Sambrass: sistemas sem
+armadura lida caíram de 330 para 103 (tenor) e de 339 para 90 (alto); pelas amostras, a
+maioria dos que sobram é dó maior de verdade. **Falta:** dois sustenidos encostados viram
+uma mancha só (Sambrass p. 11) e sustenido grudado na caixa do número de compasso (p. 41).
+
 ---
 
 ## 2. ~~Ler a DURAÇÃO das figuras~~ — RESOLVIDO
