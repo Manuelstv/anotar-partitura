@@ -28,8 +28,13 @@ e `limpar` apaga a linha junto com o arco.
 **Armadura no modo imagem (2026-12-19):** margem, bojo de bemol e bolinha da clave não
 viram mais cabeça falsa, e o sustenido de 3,1 espaços é aceito. Sambrass: sistemas sem
 armadura lida caíram de 330 para 103 (tenor) e de 339 para 90 (alto); pelas amostras, a
-maioria dos que sobram é dó maior de verdade. **Falta:** dois sustenidos encostados viram
-uma mancha só (Sambrass p. 11) e sustenido grudado na caixa do número de compasso (p. 41).
+maioria dos que sobram é dó maior de verdade. Na 2ª rodada (mesmo dia): sustenido de 1,22 de
+largura, dois sustenidos encostados, bemol partido em haste e barriga, e letra da música
+tomada por primeira nota. Alto x tenor (o tenor tem um sustenido a menos): 455 → 471 de
+481 linhas coerentes. **Falta:** a caixa da letra de ensaio ("A", "B") encostada na clave
+ou no sustenido vira uma mancha só (Sambrass alto p. 50 e 86, tenor p. 41, 45 e 57).
+**E a clave de fá não é reconhecida no modo imagem:** Sambrass tenor p. 27 é lida como
+clave de sol, com todos os nomes errados.
 
 ---
 
