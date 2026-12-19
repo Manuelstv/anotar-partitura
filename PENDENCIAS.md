@@ -19,6 +19,12 @@ presas por ligadura, com máximo de 28% num arranjo de bossa (que é ligadura me
 **Falta:** ligadura entre a última pauta de uma página e a primeira da página seguinte
 (`ler_notas` trabalha por página).
 
+**Modo imagem (2026-12-19):** `bitmap.ligaduras` procura o arco nos pixels e entrega um
+caminho sintético para `ligaduras_de`. Conferido em 3 páginas sorteadas do Sambrass: 41/41
+certas dentro da linha, 0 falso alarme. **Falta:** a ligadura partida na quebra de linha
+acerta só 1 de 5. A metade que chega na linha de baixo corre em cima de uma linha da pauta,
+e `limpar` apaga a linha junto com o arco.
+
 ---
 
 ## 2. ~~Ler a DURAÇÃO das figuras~~ — RESOLVIDO
