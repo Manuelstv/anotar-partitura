@@ -535,36 +535,38 @@ LIG_FAIXA = (0.30, 2.20)  # onde o arco pode passar, em espacos a partir do cent
 LIG_FINO = 0.42           # espessura maxima do arco numa coluna, em espacos
 LIG_DESVIO = 0.30         # distancia maxima da curva suavizada, em espacos
 LIG_FORA = 0.15           # fracao maxima de colunas fora da curva (ponta de haste, beam)
+LIG_MEIA = 1.5            # trecho olhado na meia ligadura da quebra de linha, em espacos
 
 
-def _arco_entre(limpo, a, b, esp, lado):
-    """Ha um arco fino ligando as cabecas `a` e `b` por cima (lado=-1) ou por baixo (+1)?
+def _arco_entre(limpo, cabs, cy, c0, c1, esp, lado):
+    """Ha um arco fino nas colunas c0..c1, por cima (lado=-1) ou por baixo (+1) de `cy`?
 
-    Olha coluna a coluna o vao entre as duas cabecas, na faixa acima ou abaixo delas.
-    Coluna com um traco fino conta a favor e guarda a altura dele. Coluna so com traco
-    comprido (haste, barra de compasso) e neutra: a ligadura que atravessa a barra passa
-    por cima dela. O arco precisa aparecer em quase todo o vao, sem salto de altura.
+    Olha coluna a coluna, na faixa acima ou abaixo da altura das cabecas. Coluna com um
+    traco fino conta a favor e guarda a altura dele. Coluna so com traco comprido (haste,
+    barra de compasso) e neutra: a ligadura que atravessa a barra passa por cima dela. O
+    arco precisa aparecer em quase todo o vao, sem salto de altura.
 
     A coluna que foge da curva (ponta de haste, canto de beam) e tolerada se for rara:
     cada altura e comparada com a mediana das 5 colunas em volta, e nao com a vizinha,
     senao uma coluna so conta como dois saltos.
+
+    `cabs` sao as cabecas nas pontas do arco. A tinta delas sai da janela: sem isso a
+    borda delas parece arco, e o vao entre duas colcheias coladas fica curto demais para
+    olhar. A coluna que ficou vazia so por causa disso nao conta, porque a ponta do arco
+    que encosta na cabeca sai junto com ela.
     """
-    cy = (a["y0"] + a["y1"]) / 2
-    xa, xb = (a["x0"] + a["x1"]) / 2, (b["x0"] + b["x1"]) / 2
-    c0, c1 = int(xa + 0.45 * esp), int(xb - 0.45 * esp)
     if c1 - c0 < 3:
         return None
     y_ini = int(cy + lado * LIG_FAIXA[0] * esp)
     y_fim = int(cy + lado * LIG_FAIXA[1] * esp)
     y0, y1 = sorted((y_ini, y_fim))
     y0, y1 = max(0, y0), min(limpo.shape[0], y1 + 1)
-    # A tinta das duas cabecas sai da janela. Sem isso a borda delas parece arco, e o vao
-    # entre duas colcheias coladas fica curto demais para olhar.
-    # A coluna que ficou vazia so por causa disso nao conta: a ponta do arco que encosta
-    # na cabeca sai junto com ela.
+    c0, c1 = max(0, c0), min(limpo.shape[1], c1)
+    if c1 - c0 < 3:
+        return None
     janela = limpo[y0:y1, c0:c1].copy()
     sob_cabeca = np.zeros(janela.shape[1], bool)
-    for h in (a, b):
+    for h in cabs:
         hx0, hx1 = int(h["x0"] - 0.05 * esp) - c0, int(h["x1"] + 0.05 * esp) + 1 - c0
         hy0, hy1 = int(h["y0"] - 0.05 * esp) - y0, int(h["y1"] + 0.05 * esp) + 1 - y0
         janela[max(0, hy0):max(0, hy1), max(0, hx0):max(0, hx1)] = 0
@@ -600,7 +602,19 @@ def _arco_entre(limpo, a, b, esp, lado):
     fora = np.abs(trilha - np.median(viz, axis=1)) > LIG_DESVIO * esp
     if fora.mean() > LIG_FORA:
         return None
-    return min(alturas), max(alturas)
+    return True
+
+
+def _caminho(x0, x1, cy, esp, lado):
+    """Caminho sintetico de um arco, com as pontas na altura da cabeca.
+
+    A altura fica abaixo da de uma cabeca e a largura acima da de um ponto: assim
+    `glifos_de_contorno` nao confunde o arco com nenhum glifo. As pontas ficam a menos de
+    1 espaco da cabeca, que e onde `ligaduras_de` procura a nota de cada ponta.
+    """
+    ya, yb = sorted((cy + lado * 0.5 * esp, cy + lado * 1.0 * esp))
+    return {"x0": x0, "x1": x1, "y0": ya, "y1": yb, "w": x1 - x0, "h": yb - ya,
+            "curvas": 2}
 
 
 def ligaduras(cena, cabs):
@@ -612,10 +626,13 @@ def ligaduras(cena, cabs):
     Quem decide se e ligadura de valor (mesma nota, sem pausa no meio) continua sendo
     `ligaduras_de`, igual ao modo vetor.
 
-    A altura do caminho fica abaixo da de uma cabeca e a largura acima da de um ponto:
-    assim `glifos_de_contorno` nao confunde o arco com nenhum glifo.
+    Na quebra de linha o arco vem partido: metade sai da ultima nota de uma pauta e
+    metade chega na primeira nota da pauta seguinte. Cada metade vira um caminho com uma
+    ponta so em cima de cabeca, e `ler_notas` costura as duas depois.
     """
     esp = cena["esp"]
+    limpo = cena["limpo"]
+    meio = int(LIG_MEIA * esp)
     por_pauta = {}
     for c in cabs:
         cy = (c["y0"] + c["y1"]) / 2
@@ -623,20 +640,35 @@ def ligaduras(cena, cabs):
                 key=lambda i: abs((cena["sistemas"][i][0] + cena["sistemas"][i][-1]) / 2 - cy))
         por_pauta.setdefault(k, []).append(c)
     out = []
-    for cs in por_pauta.values():
+    for k, cs in por_pauta.items():
         cs.sort(key=lambda c: c["x0"])
         for a, b in zip(cs, cs[1:]):
             ya, yb = (a["y0"] + a["y1"]) / 2, (b["y0"] + b["y1"]) / 2
             if abs(ya - yb) > 0.25 * esp:
                 continue
+            xa, xb = (a["x0"] + a["x1"]) / 2, (b["x0"] + b["x1"]) / 2
+            c0, c1 = int(xa + 0.45 * esp), int(xb - 0.45 * esp)
             for lado in (-1, 1):
-                faixa = _arco_entre(cena["limpo"], a, b, esp, lado)
-                if faixa is None:
-                    continue
-                xa, xb = (a["x0"] + a["x1"]) / 2, (b["x0"] + b["x1"]) / 2
-                out.append({"x0": xa + 0.3 * esp, "x1": xb - 0.3 * esp,
-                            "y0": faixa[0], "y1": faixa[0] + 0.5 * esp,
-                            "w": xb - xa - 0.6 * esp, "h": 0.5 * esp, "curvas": 2})
+                if _arco_entre(limpo, (a, b), ya, c0, c1, esp, lado):
+                    out.append(_caminho(xa + 0.3 * esp, xb - 0.3 * esp, ya, esp, lado))
+                    break
+        # meia ligadura: saindo da ultima nota e chegando na primeira. A janela para no
+        # fim da pauta: a meia ligadura curta termina na barra, e depois dela so ha branco.
+        linhas = cena["sistemas"][k]
+        x_fim = max((x1 for y, _, x1 in cena["horiz"]
+                     if linhas[0] - 1 <= y <= linhas[-1] + 1), default=limpo.shape[1])
+        ult, pri = cs[-1], cs[0]
+        yu, yp = (ult["y0"] + ult["y1"]) / 2, (pri["y0"] + pri["y1"]) / 2
+        xu, xp = (ult["x0"] + ult["x1"]) / 2, (pri["x0"] + pri["x1"]) / 2
+        for lado in (-1, 1):
+            c0 = int(xu + 0.45 * esp)
+            if _arco_entre(limpo, (ult,), yu, c0, min(c0 + meio, int(x_fim)), esp, lado):
+                out.append(_caminho(xu + 0.3 * esp, xu + 2.5 * esp, yu, esp, lado))
+                break
+        for lado in (-1, 1):
+            c1 = int(xp - 0.45 * esp)
+            if _arco_entre(limpo, (pri,), yp, c1 - meio, c1, esp, lado):
+                out.append(_caminho(xp - 2.5 * esp, xp - 0.3 * esp, yp, esp, lado))
                 break
     return out
 

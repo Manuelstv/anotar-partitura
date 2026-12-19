@@ -612,7 +612,7 @@ LIG_ALT = 4.0           # altura maxima do arco, em espacos de pauta
 LIG_LARG = (0.55, 32.0) # largura minima e maxima do arco
 
 
-def ligaduras_de(caminhos, notas, esp, pausas=()):
+def ligaduras_de(caminhos, notas, esp, pausas=(), escritos=()):
     """({continua: comeca}, entra_de_cima, sai_pro_proximo).
 
     Os dois booleanos sao a ligadura partida no fim do sistema: o gravador desenha
@@ -624,6 +624,11 @@ def ligaduras_de(caminhos, notas, esp, pausas=()):
     sejam vizinhas e o que separa a ligadura de um fraseado longo que por acaso
     comeca e termina na mesma nota — sem isso, "G ... G" com meio compasso no meio
     viraria uma nota so.
+
+    O acidente atravessa a barra pela ligadura: um Gb ligado ao compasso seguinte
+    continua Gb, mesmo sem bemol escrito ali. Por isso, alteracao diferente so vira
+    fraseado quando as duas cabecas estao no mesmo compasso ou quando a segunda tem
+    acidente escrito (`escritos` sao as posicoes em `notas` com acidente proprio).
     """
     if not notas:
         return {}, False, False
@@ -649,8 +654,10 @@ def ligaduras_de(caminhos, notas, esp, pausas=()):
             continue
         if i is None or j is None or j != i + 1:
             continue
-        if notas[i][2] != notas[j][2] or notas[i][3] != notas[j][3]:
+        if notas[i][2] != notas[j][2]:
             continue                       # alturas diferentes -> e fraseado
+        if notas[i][3] != notas[j][3] and (notas[i][4] == notas[j][4] or j in escritos):
+            continue
         xi, xj = notas[i][0]["x"], notas[j][0]["x"]
         if any(xi < p["x"] < xj for p in pausas):
             continue                       # tem pausa no meio: o som nao continua
@@ -856,7 +863,7 @@ def ler_notas(pg, sistema, com_pausas=False, dados=None, com_repeticoes=False,
 
         # ---- altura de cada cabeca, com acidente valendo ate o fim do compasso
         estado, i_barra = {}, 0
-        notas = []
+        notas, escritos = [], set()
         for h in cabecas:
             while i_barra < len(barras) and barras[i_barra] < h["x0"]:
                 estado.clear()
@@ -868,6 +875,7 @@ def ler_notas(pg, sistema, com_pausas=False, dados=None, com_repeticoes=False,
             if simbolo:
                 alt = '' if simbolo == 'n' else simbolo
                 estado[idx] = alt
+                escritos.add(len(notas))
             elif idx in estado:
                 alt = estado[idx]
             else:
@@ -880,7 +888,12 @@ def ler_notas(pg, sistema, com_pausas=False, dados=None, com_repeticoes=False,
         lig, entra_lig, sai_lig = ligaduras_de(
             [c for c in caminhos
              if topo - 3 * span < (c["y0"] + c["y1"]) / 2 < base_l + 3 * span],
-            notas, span / 4.0, descansos)
+            notas, span / 4.0, descansos, escritos)
+        # a cabeca ligada herda a alteracao da primeira (o acidente atravessa a barra)
+        for j in sorted(lig):
+            h, _, idx, _, cmp_ = notas[j]
+            alt = notas[lig[j]][3]
+            notas[j] = (h, nome(idx, alt, sistema), idx, alt, cmp_)
         segura = set(lig)
         somado = {}
         for j in sorted(lig):
@@ -925,6 +938,7 @@ def ler_notas(pg, sistema, com_pausas=False, dados=None, com_repeticoes=False,
                                "sistema": sidx, "compasso": i_barra})
 
         pontas.append({"sistema": sidx, "entra": entra_lig, "sai": sai_lig,
+                       "ini_escrito": 0 in escritos,
                        "i0": len(rotulos), "i1": len(rotulos) + len(notas) - 1})
 
         for ordem, (h, txt, idx, alt, cmp_) in enumerate(notas):
@@ -963,8 +977,14 @@ def ler_notas(pg, sistema, com_pausas=False, dados=None, com_repeticoes=False,
         if not (a["sai"] and b["entra"]) or a["i1"] < a["i0"] or b["i1"] < b["i0"]:
             continue
         fim, ini = rotulos[a["i1"]], rotulos[b["i0"]]
-        if fim["idx"] != ini["idx"] or fim["alt"] != ini["alt"] or ini["ligada"]:
+        if fim["idx"] != ini["idx"] or ini["ligada"]:
             continue
+        if fim["alt"] != ini["alt"]:
+            if b["ini_escrito"]:
+                continue
+            # o acidente atravessa a quebra de linha pela ligadura
+            ini["alt"], ini["nome"] = fim["alt"], fim["nome"]
+            ini["midi"] = midi_de(ini["idx"], ini["alt"])
         ini["ligada"], ini["texto"] = True, ""
         fim["dur_total"] += ini["dur_total"]
         if not fim["ligada"] and not fim["texto"].endswith("_"):
