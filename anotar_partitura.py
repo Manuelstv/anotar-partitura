@@ -405,6 +405,7 @@ CABECA_W = (1.05, 1.60)
 CABECA_H = (0.80, 1.35)
 ACC_W = (0.50, 1.20)
 ACC_H = (2.20, 3.10)
+ACC_H_ALTO = 3.40       # teto para o acidente que o modo imagem ja reconheceu
 CURVAS_VAZIA = 14        # cabeca vazada tem contorno de fora E de dentro: o dobro de curvas
 PONTO_D = (0.22, 0.60)   # ponto de aumento: redondinho, menos de meio espaco
 
@@ -418,9 +419,24 @@ def glifos_de_contorno(caminhos, sistemas):
         na_faixa = lambda c: topo - 5 * esp < (c["y0"] + c["y1"]) / 2 < base + 5 * esp
         aqui = [c for c in caminhos if na_faixa(c)]
 
+        # clave: a forma bem alta a esquerda do sistema
+        claves = [c for c in aqui if c["h"] / esp > 5.5 and 1.5 < c["w"] / esp < 4.0]
+        # Nao existe nota antes da clave. O que tem cara de cabeca ali e letra de titulo na
+        # margem (o Sambrass tem o nome da musica escrito na vertical). Alem do nome solto,
+        # ela era a "primeira nota" do sistema, e todo sustenido da armadura ficava depois
+        # dela: nenhum era lido como armadura.
+        # A borda DIREITA da clave: a bolinha de baixo dela tambem tem cara de cabeca.
+        x_clave = min((c["x1"] for c in claves), default=None)
         cabecas = [c for c in aqui
                    if CABECA_W[0] <= c["w"] / esp <= CABECA_W[1]
                    and CABECA_H[0] <= c["h"] / esp <= CABECA_H[1] and c["curvas"]]
+        # Trava: o lixo antes da clave sao 1 ou 2 manchas. Se fosse apagar mais que isso,
+        # a "clave" provavelmente e um grupo de notas alto no meio da linha (a clave de
+        # verdade nao foi reconhecida), e apagar levaria notas reais junto.
+        if x_clave is not None:
+            depois = [c for c in cabecas if (c["x0"] + c["x1"]) / 2 > x_clave]
+            if len(cabecas) - len(depois) <= 3:
+                cabecas = depois
         if not cabecas:
             continue
         larg_nota = sorted(c["w"] for c in cabecas)[len(cabecas) // 2]
@@ -441,8 +457,6 @@ def glifos_de_contorno(caminhos, sistemas):
                                "x": (c["x0"] + c["x1"]) / 2, "y": (c["y0"] + c["y1"]) / 2,
                                "x0": c["x0"], "x1": c["x1"], "y0": c["y0"], "y1": c["y1"]})
 
-        # clave: a forma bem alta a esquerda do sistema
-        claves = [c for c in aqui if c["h"] / esp > 5.5 and 1.5 < c["w"] / esp < 4.0]
         for c in claves:
             glifos.append({"tipo": "clave", "extra": 38,      # so clave de sol no acervo
                            "x": (c["x0"] + c["x1"]) / 2, "y": (c["y0"] + c["y1"]) / 2,
@@ -450,8 +464,10 @@ def glifos_de_contorno(caminhos, sistemas):
 
         x_primeira = min(c["x0"] for c in cabecas)
         for c in aqui:
+            # o modo imagem ja reconheceu o simbolo: aceita acidente um pouco mais alto
+            teto = ACC_H_ALTO if c.get("simbolo") else ACC_H[1]
             if not (ACC_W[0] <= c["w"] / esp <= ACC_W[1]
-                    and ACC_H[0] <= c["h"] / esp <= ACC_H[1]):
+                    and ACC_H[0] <= c["h"] / esp <= teto):
                 continue
             cy = (c["y0"] + c["y1"]) / 2
             viz = [h for h in cabecas
