@@ -756,7 +756,7 @@
 
 </div>
 
-<script src="sax.js?v=65"></script>
+<script src="sax.js?v=66"></script>
 <script type="module">
 const $ = (s) => document.querySelector(s);
 const zona = $("#zona"), entrada = $("#arquivo"), lista = $("#lista");
@@ -839,7 +839,7 @@ if ("serviceWorker" in navigator) {
 // continua respondendo e mostra o andamento pagina a pagina. Aqui fica so o "telefone":
 // cada pedido vai com um id e a resposta volta com o mesmo id.
 let pyPromise = null;
-const V = "?v=65";
+const V = "?v=66";
 let aoProgresso = null;          // quem esta processando agora recebe o andamento
 
 function pegarPy() {
@@ -1419,7 +1419,12 @@ function montarAnalise(info, ctx) {
   return d;
 }
 
-async function processar(arquivos) {
+// Agora a pagina nao congela enquanto le, entao da para soltar outro arquivo no meio da
+// leitura. Os lotes entram numa fila e esperam o anterior acabar: o andamento na tela e
+// um so, e o Python le um arquivo por vez de qualquer jeito.
+let filaDeLotes = Promise.resolve();
+let seqArquivo = 0;   // nome unico no disco do Python: o editor de cada cartao le o seu
+function processar(arquivos) {
   const todos = [...arquivos];
   if (!todos.length) return;
 
@@ -1441,7 +1446,13 @@ async function processar(arquivos) {
     }
   }
   if (!fila.length) { progresso({ on: false }); return; }
+  // o cartao ja apareceu ("na fila"); so a LEITURA espera o lote anterior acabar
+  const lote = filaDeLotes.then(() => lerLote(fila));
+  filaDeLotes = lote.catch(() => {});
+  return lote;
+}
 
+async function lerLote(fila) {
   const py = await pegarPy();
   const sistema = document.querySelector('input[name=sistema]:checked').value;
   // so a ENTRADA em imagem precisa do opencv; saida em PNG e rasterizacao do PyMuPDF
@@ -1458,7 +1469,7 @@ async function processar(arquivos) {
     };
     try {
       // uma copia so, por arquivo: e dela que o editor, o baixar e o HTML leem depois
-      const noFS = "/entrada_" + i + ".bin";
+      const noFS = "/entrada_" + (++seqArquivo) + ".bin";
       await py.gravar(noFS, new Uint8Array(await f.arrayBuffer()));
       const globais = { _fsin: noFS, _sistema: sistema,
                         _titulo: f.name.replace(/\.[^.]+$/, ""),
@@ -2005,13 +2016,13 @@ async function compartilhar(botao, ctx) {
   // O navegador (o Safari do iPhone, sobretudo) so abre a bandeja logo depois do toque.
   // O arquivo agora e gerado no worker, e essa espera pode fazer ele recusar. Quando
   // recusa, o arquivo fica guardado e o SEGUNDO toque abre a bandeja na hora, sem espera.
-  const enviar = async (arq, quantos) => {
+  const enviar = async (arq, quantos, segundaVez = false) => {
     try {
       await navigator.share({ files: [arq], title: arq.name });
       botao.textContent = `${quantos} nomes · enviado`;
     } catch (e) {
-      if (e?.name === "NotAllowedError" && !ctx._arqPronto) {
-        ctx._arqPronto = { arq, quantos };
+      if (e?.name === "NotAllowedError" && !segundaVez) {
+        ctx._arqPronto = { arq, quantos, edicoes: ctx.rotulos?.map(r => r.texto).join("\u0001") };
         botao.textContent = "pronto · toque para enviar";
         return;
       }
@@ -2021,10 +2032,11 @@ async function compartilhar(botao, ctx) {
     }
     setTimeout(() => { if (botao.textContent !== antes) botao.textContent = antes; }, 4000);
   };
-  if (ctx._arqPronto) {
-    const { arq, quantos } = ctx._arqPronto;
-    ctx._arqPronto = null;
-    return enviar(arq, quantos);           // nenhum await antes: ainda dentro do toque
+  // o arquivo guardado so vale se ninguem editou nome desde que ele foi gerado
+  const pronto = ctx._arqPronto;
+  ctx._arqPronto = null;
+  if (pronto && pronto.edicoes === ctx.rotulos?.map(r => r.texto).join("\u0001")) {
+    return enviar(pronto.arq, pronto.quantos, true);   // nenhum await antes: dentro do toque
   }
   botao.textContent = "gerando…";
   botao.disabled = true;

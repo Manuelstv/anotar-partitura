@@ -22,7 +22,9 @@ const progresso = (feitas, total) => postMessage({ tipo: "progresso", feitas, to
 function buffers(v, out = []) {
   if (v instanceof Uint8Array) out.push(v.buffer);
   else if (Array.isArray(v)) v.forEach(x => buffers(x, out));
-  return out;
+  // o mesmo buffer duas vezes na lista de transferencia da DataCloneError (dois b"" do
+  // Python podem virar o mesmo objeto)
+  return [...new Set(out)];
 }
 
 const ops = {
