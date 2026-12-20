@@ -401,7 +401,7 @@ def pautas(horiz, largura_pagina, altura_pagina):
 #   bemol           ~0.8 x 2.5    bojo NA nota, haste acima -> nota 1/2 espaco abaixo
 #   clave de sol    ~2.6 x 7.1
 # Medido no acervo do Manuel: 435 sustenidos, 234 bequadros, 114 bemois.
-CORPO_SPAN = 0.60         # corpo do nome, em fracao da altura da pauta
+CORPO_SPAN = 0.50         # corpo do nome, em fracao da altura da pauta
 CABECA_W = (1.05, 1.60)
 CABECA_H = (0.80, 1.35)
 ACC_W = (0.50, 1.20)
@@ -783,19 +783,55 @@ def duracao_das(cabecas, pausas, vert, beams, bandeiras, pontos, barras, esp):
 
 
 # --------------------------------------------------------------------- leitura
-def lado_dos_nomes(faixas):
-    """Em cima, como no protocolo das mini partituras. Embaixo quando, em alguma linha,
-    a faixa de cima teve de subir 45% ou mais do vao ate o sistema de cima (cifra, segno,
-    nomes ja impressos): ali ela parece ser do sistema de cima.
+def _filas(rotulos, fonte=None):
+    """Em que fileira cada nome cai (0 = a primeira), pela mesma regra do `escrever`:
+    o nome que encosta no vizinho da esquerda sobe uma fileira. Devolve
+    `[(rotulo, fila, x0, x1)]`."""
+    fonte = fonte or _fonte_nomes()
+    ocupado, saida = {}, []
+    for r in sorted((r for r in rotulos if r["texto"]), key=lambda r: r["x"]):
+        c = r["corpo"]
+        larg = _largura(fonte, com_simbolos(r["texto"]), c)
+        x0 = r["x"] - larg / 2
+        fila = 0
+        while ocupado.get(fila, -1e9) > x0 - 0.1 * c:
+            fila += 1
+        ocupado[fila] = x0 + larg
+        saida.append((r, fila, x0, x0 + larg))
+    return saida
 
-    Medido: Sambrass p.11 chega a 26% (fica em cima); Strasbourg 76% na 1a linha, por
-    causa do segno; The-chicken 47%, por causa das cifras.
+
+def lado_dos_nomes(faixas, rotulos=()):
+    """Em cima, como no protocolo das mini partituras. Embaixo quando, em alguma linha,
+    os nomes de cima nao cabem: a pilha de fileiras (a 2a fileira fica ACIMA da 1a)
+    bate em tinta (segno, nome do autor, cifra); a 1a fileira sobe 45% ou mais do vao
+    ate o sistema de cima (ali ela parece ser do sistema de cima); ou o topo da pilha
+    passa de 80% do vao.
+
+    Medido: Sambrass p.11 fica em cima; Strasbourg vai para baixo (segno e nome do
+    autor na 1a linha); The-chicken vai para baixo (cifras).
     """
     if not faixas:
         return "cima"
-    fr_cima = max((f["topo"] - f["cima"]) / max(f["topo"] - f["acima"], 1e-6)
-                  for f in faixas)
-    return "baixo" if fr_cima >= 0.45 else "cima"
+    por_sis = {}
+    for r in rotulos:
+        por_sis.setdefault(r.get("sistema"), []).append(r)
+    for f in faixas:
+        c, alto = f["corpo"], f["cima"]
+        for r, fila, x0, x1 in _filas(por_sis.get(f["sistema"], [])):
+            if not fila:
+                continue
+            y = f["cima"] - fila * 1.05 * c
+            alto = min(alto, y)
+            if any(o[0] < x1 and o[1] > x0 and o[2] < y + 0.25 * c and o[3] > y - 0.8 * c
+                   for o in f["obst"]):
+                return "baixo"
+        vao = max(f["topo"] - f["acima"], 1e-6)
+        # a 1a fileira diz de que linha sao os nomes; o topo da pilha so nao pode chegar
+        # perto do sistema de cima
+        if (f["topo"] - f["cima"]) / vao >= 0.45 or (f["topo"] - alto) / vao >= 0.80:
+            return "baixo"
+    return "cima"
 
 
 def ler_notas(pg, sistema, com_pausas=False, dados=None, com_repeticoes=False,
@@ -1052,8 +1088,9 @@ def ler_notas(pg, sistema, com_pausas=False, dados=None, com_repeticoes=False,
             y += corpo * 0.1
         y_baixo = melhor[1]
         faixas.append({"sistema": sidx, "cima": y_cima, "baixo": y_baixo,
-                       "topo": topo, "base": base_l, "span": span,
-                       "acima": acima, "limite": limite})
+                       "topo": topo, "base": base_l, "span": span, "corpo": corpo,
+                       "acima": acima, "limite": limite,
+                       "obst": [o for o in obst if o[3] < topo]})
         y_base = y_cima
 
         if com_pausas:
@@ -1122,10 +1159,11 @@ def ler_notas(pg, sistema, com_pausas=False, dados=None, com_repeticoes=False,
         fim["dur_total"] += ini["dur_total"]
 
     # ---- lado dos nomes, um so para a pagina inteira (misturar confunde a leitura)
-    if lado_dos_nomes(faixas) == "baixo":
+    if lado_dos_nomes(faixas, rotulos) == "baixo":
         y_de = {f["sistema"]: f["baixo"] for f in faixas}
         for r in rotulos:
             r["y_base"] = y_de[r["sistema"]]
+            r["lado"] = "baixo"            # a 2a fileira, se houver, vai para baixo
 
     saida = [rotulos, existentes]
     if com_pausas:
@@ -1179,86 +1217,40 @@ def _largura(fonte, t, c):
             + fonte.text_length(simb, fontsize=c * SIMB_ESCALA))
 
 
-def _espalhar(centros, larguras, folga):
-    """Posicao (x0) de cada nome, sem sobrepor, o mais perto possivel da sua nota.
-
-    Empurrar cada nome para a direita do anterior acumula o erro: numa sequencia de
-    semicolcheias o decimo nome terminava longe da nota dele. Aqui nomes que se encostam
-    viram um BLOCO, e o bloco fica centrado na media das notas dele; se o bloco passa a
-    encostar no anterior, os dois se juntam e recentram. O erro se reparte pelos dois
-    lados em vez de correr so para a direita.
-    """
-    blocos = []                       # [soma dos centros desejados, n, larguras]
-    for c, w in zip(centros, larguras):
-        blocos.append([c, 1, [w]])
-        while len(blocos) > 1:
-            a, b = blocos[-2], blocos[-1]
-            larg_a = sum(a[2]) + folga * (len(a[2]) - 1)
-            larg_b = sum(b[2]) + folga * (len(b[2]) - 1)
-            fim_a = a[0] / a[1] + larg_a / 2
-            ini_b = b[0] / b[1] - larg_b / 2
-            if fim_a + folga <= ini_b:
-                break
-            blocos[-2:] = [[a[0] + b[0], a[1] + b[1], a[2] + b[2]]]
-    x0s = []
-    for soma, n, ws in blocos:
-        x = soma / n - (sum(ws) + folga * (len(ws) - 1)) / 2
-        for w in ws:
-            x0s.append(x)
-            x += w + folga
-    return x0s
-
-
 def escrever(pg, rotulos, cor, desenhar=True):
-    """Estampa os rotulos numa faixa so por sistema, como no protocolo das mini partituras.
+    """Estampa os rotulos numa faixa por sistema, cada nome centrado na sua nota.
 
-    Nada de segunda fileira: nome empilhado e lido como acorde. Quando os nomes de uma
-    faixa nao cabem centrados nas suas notas, a letra da PAGINA inteira diminui (ate 60%),
-    e o que ainda encostar vira um bloco centrado nas suas notas (`_espalhar`).
+    Em partitura densa os nomes de notas vizinhas nao cabem lado a lado num tamanho
+    legivel (Sambrass: metade dos pares so comportava letra de 1/3 da pauta). Encolher a
+    letra deixou tudo minusculo; espalhar tirava o nome de cima da nota. O Manuel
+    escolheu: letra fixa e, so onde bate no vizinho, uma 2a fileira (para longe da pauta:
+    acima, com os nomes em cima; abaixo, com os nomes embaixo).
 
     Devolve onde cada nome FICOU: `[{x0, y, texto, corpo}]`. Com `desenhar=False` so
     calcula, sem tocar na pagina — e o que o editor usa para desenhar por cima da previa
-    exatamente onde o PDF vai escrever.
+    exatamente onde o PDF vai escrever, inclusive a 2a fileira.
     """
     fonte = _fonte_nomes()
-    faixas = {}
+    por_linha, postos = {}, []
     for r in rotulos:
         if r["texto"]:
-            faixas.setdefault(round(r["y_base"], 1), []).append(r)
-    # Um tamanho de letra so na pagina inteira, como no cartao: o da faixa mais apertada.
-    # Tamanho por faixa deixava uma linha grande e a de baixo pequena, e a leitura tropeca.
-    blocos, escala = [], 1.0
-    for _, rs in sorted(faixas.items()):
-        rs.sort(key=lambda r: r["x"])
-        textos = [com_simbolos(r["texto"]) for r in rs]
-        corpo = rs[0]["corpo"]
-        larg = [_largura(fonte, t, corpo) for t in textos]
-        folga = 0.25 * corpo
-        for i in range(len(rs) - 1):
-            cabe = rs[i + 1]["x"] - rs[i]["x"] - folga
-            pede = (larg[i] + larg[i + 1]) / 2
-            if pede > 0:
-                escala = min(escala, cabe / pede)
-        blocos.append((rs, textos, larg, folga))
-    escala = max(escala, 0.60)
-    postos = []
-    for rs, textos, larg, folga in blocos:
-        x0s = _espalhar([r["x"] for r in rs], [w * escala for w in larg], folga * escala)
-        for r, t, x0 in zip(rs, textos, x0s):
-            c = r["corpo"] * escala
-            y = r["y_base"]
-            if desenhar:
-                base, simb = _partes(t)
-                pg.insert_text((x0, y), base, fontname="nomes", fontfile=FONTE_NOMES,
-                               fontsize=c, color=cor)
-                if simb:
-                    # maior e com contorno (render_mode 2) para engrossar o traco
-                    pg.insert_text((x0 + fonte.text_length(base, fontsize=c), y), simb,
-                                   fontname="nomes", fontfile=FONTE_NOMES,
-                                   fontsize=c * SIMB_ESCALA, color=cor, fill=cor,
-                                   render_mode=2, border_width=0.03)
-            postos.append({"x0": x0, "y": y, "texto": r["texto"], "corpo": c,
-                           "x": r["x"], "y_base": r["y_base"]})
+            por_linha.setdefault(round(r["y_base"], 1), []).append(r)
+    for r, fila, x0, _ in (q for k in sorted(por_linha) for q in _filas(por_linha[k], fonte)):
+        t, c = com_simbolos(r["texto"]), r["corpo"]
+        passo = 1.05 * c if r.get("lado") == "baixo" else -1.05 * c
+        y = r["y_base"] + fila * passo
+        if desenhar:
+            base, simb = _partes(t)
+            pg.insert_text((x0, y), base, fontname="nomes", fontfile=FONTE_NOMES,
+                           fontsize=c, color=cor)
+            if simb:
+                # maior e com contorno (render_mode 2) para engrossar o traco
+                pg.insert_text((x0 + fonte.text_length(base, fontsize=c), y), simb,
+                               fontname="nomes", fontfile=FONTE_NOMES,
+                               fontsize=c * SIMB_ESCALA, color=cor, fill=cor,
+                               render_mode=2, border_width=0.03)
+        postos.append({"x0": x0, "y": y, "texto": r["texto"], "corpo": c,
+                       "x": r["x"], "y_base": r["y_base"]})
     return postos
 
 
