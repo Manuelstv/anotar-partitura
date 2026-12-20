@@ -559,7 +559,7 @@
      que o PDF estampa, entao o overlay mostra o resultado de verdade. */
   /* a MESMA fonte que o PDF estampa (DejaVu Sans recortada), para o editor mostrar o
      resultado de verdade, com sustenido e bemol do tamanho da letra */
-  @font-face { font-family: "NomesNota"; src: url("fonte_nomes.ttf?v=71"); }
+  @font-face { font-family: "NomesNota"; src: url("fonte_nomes.ttf?v=72"); }
   .palco svg text { fill: #111; font-family: "NomesNota", Helvetica, Arial, sans-serif;
                     pointer-events: none; }
   /* ALVO DE TOQUE: o nome tem ~8pt de altura, alvo pequeno demais para o dedo.
@@ -759,7 +759,7 @@
 
 </div>
 
-<script src="sax.js?v=71"></script>
+<script src="sax.js?v=72"></script>
 <script type="module">
 const $ = (s) => document.querySelector(s);
 const zona = $("#zona"), entrada = $("#arquivo"), lista = $("#lista");
@@ -842,7 +842,7 @@ if ("serviceWorker" in navigator) {
 // continua respondendo e mostra o andamento pagina a pagina. Aqui fica so o "telefone":
 // cada pedido vai com um id e a resposta volta com o mesmo id.
 let pyPromise = null;
-const V = "?v=71";
+const V = "?v=72";
 let aoProgresso = null;          // quem esta processando agora recebe o andamento
 
 function pegarPy() {
@@ -1663,18 +1663,13 @@ function montarEditor(cartao, ctx) {
         el.setAttribute("x", r.x0);
       }
       el.setAttribute("y", r.y);
-      // o PDF escreve o nome com 85% da largura (ESTREITA no .py), a partir do x0
-      if (!r.novo) el.setAttribute("transform",
-        `translate(${r.x0} 0) scale(0.85 1) translate(${-r.x0} 0)`);
-      const corpo = r.corpo_vis ?? r.corpo;
-      el.setAttribute("font-size", corpo);
+      el.setAttribute("font-size", r.corpo);
       // como no PDF: o sustenido/bemol num pedaco a parte, 30% maior
-      // `exibe` = como o PDF escreveu (pode ser letra, C D E, num trecho apertado)
-      const t = comSimbolos(r.exibe ?? r.texto), m = t.match(/^(.*?)([\u266F\u266D]*)$/);
+      const t = comSimbolos(r.texto), m = t.match(/^(.*?)([\u266F\u266D]*)$/);
       el.textContent = m[1];
       if (m[2]) {
         const sb = document.createElementNS(NS, "tspan");
-        sb.setAttribute("font-size", 1.3 * corpo);
+        sb.setAttribute("font-size", 1.3 * r.corpo);
         sb.setAttribute("class", "simb");
         sb.textContent = m[2];
         el.append(sb);
@@ -1718,10 +1713,7 @@ function montarEditor(cartao, ctx) {
       // segunda passada acha `campo` nulo e estoura
       if (!campo) return;
       const novo = campo.value.trim();
-      if (novo !== r.texto) {
-        guardar(); ctx.rotulos[k].texto = novo;
-        delete ctx.rotulos[k].exibe;       // editado: mostra o que foi digitado
-      }
+      if (novo !== r.texto) { guardar(); ctx.rotulos[k].texto = novo; }
       fechar();
     };
     campo.addEventListener("keydown", ev => {
