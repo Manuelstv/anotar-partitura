@@ -401,6 +401,7 @@ def pautas(horiz, largura_pagina, altura_pagina):
 #   bemol           ~0.8 x 2.5    bojo NA nota, haste acima -> nota 1/2 espaco abaixo
 #   clave de sol    ~2.6 x 7.1
 # Medido no acervo do Manuel: 435 sustenidos, 234 bequadros, 114 bemois.
+CORPO_SPAN = 0.50         # corpo do nome, em fracao da altura da pauta
 CABECA_W = (1.05, 1.60)
 CABECA_H = (0.80, 1.35)
 ACC_W = (0.50, 1.20)
@@ -782,6 +783,57 @@ def duracao_das(cabecas, pausas, vert, beams, bandeiras, pontos, barras, esp):
 
 
 # --------------------------------------------------------------------- leitura
+def _filas(rotulos, fonte=None):
+    """Em que fileira cada nome cai (0 = a primeira), pela mesma regra do `escrever`:
+    o nome que encosta no vizinho da esquerda sobe uma fileira. Devolve
+    `[(rotulo, fila, x0, x1)]`."""
+    fonte = fonte or _fonte_nomes()
+    ocupado, saida = {}, []
+    for r in sorted((r for r in rotulos if r["texto"]), key=lambda r: r["x"]):
+        c = r["corpo"]
+        larg = _largura(fonte, com_simbolos(r["texto"]), c)
+        x0 = r["x"] - larg / 2
+        fila = 0
+        while ocupado.get(fila, -1e9) > x0 - 0.1 * c:
+            fila += 1
+        ocupado[fila] = x0 + larg
+        saida.append((r, fila, x0, x0 + larg))
+    return saida
+
+
+def lado_dos_nomes(faixas, rotulos=()):
+    """Em cima, como no protocolo das mini partituras. Embaixo quando, em alguma linha,
+    os nomes de cima nao cabem: a pilha de fileiras (a 2a fileira fica ACIMA da 1a)
+    bate em tinta (segno, nome do autor, cifra); a 1a fileira sobe 45% ou mais do vao
+    ate o sistema de cima (ali ela parece ser do sistema de cima); ou o topo da pilha
+    passa de 80% do vao.
+
+    Medido: Sambrass p.11 fica em cima; Strasbourg vai para baixo (segno e nome do
+    autor na 1a linha); The-chicken vai para baixo (cifras).
+    """
+    if not faixas:
+        return "cima"
+    por_sis = {}
+    for r in rotulos:
+        por_sis.setdefault(r.get("sistema"), []).append(r)
+    for f in faixas:
+        c, alto = f["corpo"], f["cima"]
+        for r, fila, x0, x1 in _filas(por_sis.get(f["sistema"], [])):
+            if not fila:
+                continue
+            y = f["cima"] - fila * 1.05 * c
+            alto = min(alto, y)
+            if any(o[0] < x1 and o[1] > x0 and o[2] < y + 0.25 * c and o[3] > y - 0.8 * c
+                   for o in f["obst"]):
+                return "baixo"
+        vao = max(f["topo"] - f["acima"], 1e-6)
+        # a 1a fileira diz de que linha sao os nomes; o topo da pilha so nao pode chegar
+        # perto do sistema de cima
+        if (f["topo"] - f["cima"]) / vao >= 0.45 or (f["topo"] - alto) / vao >= 0.80:
+            return "baixo"
+    return "cima"
+
+
 def ler_notas(pg, sistema, com_pausas=False, dados=None, com_repeticoes=False,
               com_barras=False):
     """Retorna (rotulos, existentes) — ou (rotulos, existentes, pausas) com `com_pausas`,
@@ -805,6 +857,18 @@ def ler_notas(pg, sistema, com_pausas=False, dados=None, com_repeticoes=False,
         # PDF com os simbolos convertidos em curvas: le pela geometria
         glifos = glifos_de_contorno(caminhos, sistemas)
     rotulos, existentes, pausas, pontas, repeticoes = [], [], [], [], []
+    faixas = []
+    # Segno, coda e afins vem nas fontes de TEXTO musical (BravuraText, LelandText...).
+    # Nao sao nota nem texto para o resto do programa, mas sao tinta em cima da pauta:
+    # sem isto o nome caia em cima do segno.
+    simbolos = []
+    for b in pg.get_text("rawdict")["blocks"]:
+        for l in b.get("lines", []):
+            for sp in l["spans"]:
+                if sp["font"].endswith("Text"):
+                    for ch in sp["chars"]:
+                        if 0xE000 <= ord(ch["c"]) <= 0xF8FF:
+                            simbolos.append(ch["bbox"])
     barras_pauta = []
 
     centros = [(s[0] + s[-1]) / 2 for s in sistemas]
@@ -927,31 +991,107 @@ def ler_notas(pg, sistema, com_pausas=False, dados=None, com_repeticoes=False,
             somado[raiz] = (somado.get(raiz, dur_de[id(notas[raiz][0])][0])
                             + dur_de[id(notas[j][0])][0])
 
-        # ---- linha de base dos rotulos: logo abaixo da tinta DESTE sistema.
-        # So conta tinta abaixo da ultima linha da pauta, e ignora nomes de nota
-        # ja escritos (senao a anotacao antiga do sistema de baixo empurra tudo).
-        corpo = max(span * 0.40, 5.5)
+        # ---- linha de base dos rotulos. O protocolo das mini partituras escreve o nome
+        # EM CIMA, numa faixa so (o Manuel recusou embaixo, e embaixo e onde mora a letra
+        # da musica). Mas em cima tambem mora a CIFRA: com ela em cima da nota, a faixa
+        # subia ate encostar no sistema de cima e parecia ser dele. Por isso as DUAS
+        # faixas sao calculadas aqui, e o lado e escolhido por pagina depois do laco
+        # (`lado_dos_nomes`).
+        corpo = max(span * CORPO_SPAN, 5.5)
+        # Quanto, para cada lado da nota, o nome dela pode ocupar. 1,15 corpo: o segno do
+        # Strasbourg fica a ~1,12 do primeiro nome de uma passagem rapida (o espalhamento
+        # empurra esse nome para a esquerda) e tem de contar; a caixa "D" do Sambrass p.11
+        # fica a ~1,2 de uma nota sozinha e nao pode contar. Margem estreita: o certo seria
+        # medir a largura depois de espalhar.
+        janelas = [((h["x0"] + h["x1"]) / 2 - 1.15 * corpo,
+                    (h["x0"] + h["x1"]) / 2 + 1.15 * corpo) for h in cabecas]
+        # so empurra a faixa o que esta EM CIMA (ou embaixo) de algum nome
+        cobre = lambda x0, x1: any(x0 < b and x1 > a for a, b in janelas)
+
+        # em cima: o que fica ate 1,5 pauta acima conta; mais alto e titulo, ou o
+        # sistema de cima
+        acima = max((s[-1] for s in sistemas if s[-1] < topo - span), default=pg.rect.y0)
+        alto = max(topo - 0.45 * (topo - acima), topo - 1.5 * span)
+        teto = topo - span * 0.25
+        for h in cabecas:
+            if h["y"] < topo:
+                teto = min(teto, h["y"] - span * 0.32)
+        for f in formas:
+            if alto < f["y0"] < topo and cobre(f["x0"], f["x1"]):
+                teto = min(teto, f["y0"])
+        for t in textos:
+            cy = (t["bbox"][1] + t["bbox"][3]) / 2
+            if (alto < cy < topo and not RE_NOME_NOTA.match(t["txt"])
+                    and cobre(t["bbox"][0], t["bbox"][2])):
+                teto = min(teto, t["bbox"][1])
+        for x0, y0, x1, y1 in simbolos:
+            if alto < (y0 + y1) / 2 < topo and cobre(x0, x1):
+                teto = min(teto, y0)
+        # a base da letra fica um respiro acima da tinta; a descida do "g" nao conta
+        y_cima = min(teto - corpo * 0.30, topo - span * 0.35)
+        # Subir a faixa por causa de um obstaculo pode leva-la para cima de OUTRO, que
+        # estava acima da zona (o segno logo acima do "2x on D.S."). Confere de novo.
+        obst = ([(f["x0"], f["x1"], f["y0"], f["y1"]) for f in formas]
+                + [(t["bbox"][0], t["bbox"][2], t["bbox"][1], t["bbox"][3]) for t in textos
+                   if not RE_NOME_NOTA.match(t["txt"])]
+                + [(x0, x1, y0, y1) for x0, y0, x1, y1 in simbolos])
+        for _ in range(4):
+            bate = [o for o in obst if o[3] < topo and o[2] < y_cima + corpo * 0.25
+                    and o[3] > y_cima - corpo and cobre(o[0], o[1])]
+            if not bate:
+                break
+            y_cima = min(o[2] for o in bate) - corpo * 0.30
+        chao = acima + corpo * 1.2               # sem invadir o sistema de cima
+        if y_cima < chao:
+            y_cima = min(max(chao, teto - corpo * 0.30), topo - span * 0.35)
+
+        # embaixo: logo abaixo da tinta deste sistema, so na metade de cima do vao (mais
+        # abaixo ja e o proximo sistema; o colchete de casa 1a/2a fica ali)
         limite = min((s[0] for s in sistemas if s[0] > base_l + span), default=pg.rect.y1)
-        # so olha a metade de cima do vao: mais abaixo ja e material do proximo sistema
-        # (o colchete de casa 1a/2a fica logo acima da pauta seguinte).
         fundo = base_l + 0.45 * (limite - base_l)
         piso = base_l + span * 0.25
-        # cabecas de nota abaixo da pauta (bbox de glifo tem altura de linha: usa o centro)
         for h in cabecas:
             if h["y"] > base_l:
                 piso = max(piso, h["y"] + span * 0.32)
-        # hastes / beams / ligaduras: desenho vetorial tem bbox justo
         for f in formas:
             if base_l < f["y1"] < fundo:
                 piso = max(piso, f["y1"])
         for t in textos:
             cy = (t["bbox"][1] + t["bbox"][3]) / 2
-            if base_l < cy < fundo and not RE_NOME_NOTA.match(t["txt"]):
+            # nome de nota ja impresso conta: e tinta, e o nosso nao pode cair em cima
+            if base_l < cy < fundo:
                 piso = max(piso, t["bbox"][3])
-        y_base = max(piso + corpo * 1.15, base_l + span * 0.62)
-        teto = limite - corpo * 0.35
-        if y_base > teto:
-            y_base = max(teto, base_l + span * 0.62)
+        y_baixo = max(piso + corpo * 1.15, base_l + span * 0.62)
+        if y_baixo > limite - corpo * 0.35:
+            y_baixo = max(limite - corpo * 0.35, base_l + span * 0.62)
+        # A conta acima desce ate passar de TODA a tinta da metade de cima do vao. Quando
+        # o PDF ja traz nomes em escada sobre o sistema de baixo, os degraus mais baixos
+        # da escada caem nessa metade, e a faixa ia parar no meio deles (Negra ron).
+        # Por isso: a primeira altura livre logo abaixo da tinta DESTE sistema.
+        proprio = base_l + span * 0.62
+        for h in cabecas:
+            if h["y"] > base_l:
+                proprio = max(proprio, h["y"] + span * 0.32 + corpo * 1.15)
+        caixas = ([(f["x0"], f["x1"], f["y0"], f["y1"]) for f in formas]
+                  + [(t["bbox"][0], t["bbox"][2], t["bbox"][1], t["bbox"][3]) for t in textos]
+                  + [(x0, x1, y0, y1) for x0, y0, x1, y1 in simbolos])
+        caixas = [c for c in caixas if c[3] > base_l and c[2] < limite and cobre(c[0], c[1])]
+        # Sem altura livre (a escada ocupa o vao inteiro): a que bate em menos tinta; no
+        # empate, a mais perto da propria pauta.
+        y, melhor = proprio, None
+        while y <= max(y_baixo, proprio):
+            n = sum(c[2] < y + corpo * 0.25 and c[3] > y - corpo * 0.8 for c in caixas)
+            if melhor is None or n < melhor[0]:
+                melhor = (n, y)
+            if n == 0:
+                break
+            y += corpo * 0.1
+        y_baixo = melhor[1]
+        faixas.append({"sistema": sidx, "cima": y_cima, "baixo": y_baixo,
+                       "topo": topo, "base": base_l, "span": span, "corpo": corpo,
+                       "acima": acima, "limite": limite,
+                       "obst": [o for o in obst if o[3] < topo]})
+        y_base = y_cima
 
         if com_pausas:
             i_barra = 0
@@ -971,7 +1111,9 @@ def ler_notas(pg, sistema, com_pausas=False, dados=None, com_repeticoes=False,
             # A cabeca que so CONTINUA o som fica no relatorio (o compasso precisa da
             # duracao dela) mas com texto vazio: nao e estampada.
             preso = ordem in segura
-            marca = "_" if (not gr and (ordem in somado or total >= 2)) else ""
+            # sem "_" de nota segurada: o protocolo das mini partituras escreve so o nome,
+            # e a nota ligada que continua o som ja fica sem nome
+            marca = ""
             rotulos.append({"x": (h["x0"] + h["x1"]) / 2, "y_base": y_base,
                             "y_nota": h["y"], "corpo": corpo, "ordem": ordem,
                             "texto": "" if preso else txt + marca,
@@ -1015,8 +1157,13 @@ def ler_notas(pg, sistema, com_pausas=False, dados=None, com_repeticoes=False,
                 k += 1
         ini["ligada"], ini["texto"] = True, ""
         fim["dur_total"] += ini["dur_total"]
-        if not fim["ligada"] and not fim["texto"].endswith("_"):
-            fim["texto"] += "_"
+
+    # ---- lado dos nomes, um so para a pagina inteira (misturar confunde a leitura)
+    if lado_dos_nomes(faixas, rotulos) == "baixo":
+        y_de = {f["sistema"]: f["baixo"] for f in faixas}
+        for r in rotulos:
+            r["y_base"] = y_de[r["sistema"]]
+            r["lado"] = "baixo"            # a 2a fileira, se houver, vai para baixo
 
     saida = [rotulos, existentes]
     if com_pausas:
@@ -1029,34 +1176,80 @@ def ler_notas(pg, sistema, com_pausas=False, dados=None, com_repeticoes=False,
 
 
 # ------------------------------------------------------------------- escrita
+# Fonte dos nomes: DejaVu Sans, reduzida as letras usadas (licenca Bitstream Vera, ao
+# lado). O protocolo das mini partituras usa Tahoma, que nao pode ser distribuida com o
+# site; a DejaVu tem o mesmo desenho largo, sem serifa, e traz o sustenido e o bemol
+# MUSICAIS — o "#" de teclado e pequeno e torto, e o Manuel recusou.
+FONTE_NOMES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonte_nomes.ttf")
+_fonte = None
+RE_NOME_SIMB = re.compile(r"^(Do|Re|Mi|Fa|Sol|La|Si|[A-G])(#{1,2}|b{1,2})?$")
+
+
+def _fonte_nomes():
+    global _fonte
+    if _fonte is None:
+        _fonte = fitz.Font(fontfile=FONTE_NOMES)
+    return _fonte
+
+
+def com_simbolos(texto):
+    """"Fa#" -> "Fa♯", "Sib" -> "Si♭". Texto que nao e nome de nota sai igual."""
+    m = RE_NOME_SIMB.match(texto)
+    if not m or not m.group(2):
+        return texto
+    return m.group(1) + m.group(2).replace("#", "\u266f").replace("b", "\u266d")
+
+
+SIMB_ESCALA = 1.3       # o sustenido/bemol da DejaVu sai mais baixo e fino que a letra
+
+
+def _partes(t):
+    """"Fa♯" -> ("Fa", "♯"); sem simbolo, o resto vem vazio."""
+    i = len(t)
+    while i and t[i - 1] in "\u266f\u266d":
+        i -= 1
+    return t[:i], t[i:]
+
+
+def _largura(fonte, t, c):
+    base, simb = _partes(t)
+    return (fonte.text_length(base, fontsize=c)
+            + fonte.text_length(simb, fontsize=c * SIMB_ESCALA))
+
+
 def escrever(pg, rotulos, cor, desenhar=True):
-    """Estampa os rotulos, empurrando para uma 2a fileira quando colidem.
+    """Estampa os rotulos numa faixa por sistema, cada nome centrado na sua nota.
+
+    Em partitura densa os nomes de notas vizinhas nao cabem lado a lado num tamanho
+    legivel (Sambrass: metade dos pares so comportava letra de 1/3 da pauta). Encolher a
+    letra deixou tudo minusculo; espalhar tirava o nome de cima da nota. O Manuel
+    escolheu: letra fixa e, so onde bate no vizinho, uma 2a fileira (para longe da pauta:
+    acima, com os nomes em cima; abaixo, com os nomes embaixo).
 
     Devolve onde cada nome FICOU: `[{x0, y, texto, corpo}]`. Com `desenhar=False` so
     calcula, sem tocar na pagina — e o que o editor usa para desenhar por cima da previa
     exatamente onde o PDF vai escrever, inclusive a 2a fileira.
     """
-    FONTE = "helv"
-    por_linha = {}
-    postos = []
-    for r in sorted((r for r in rotulos if r["texto"]),
-                    key=lambda r: (r["y_base"], r["x"])):
-        # O "_" de nota segurada corre PARA A DIREITA, sobre o espaco da cabeca que
-        # nao recebeu nome. Se ele entrasse na largura, o nome sairia descentrado da
-        # nota e ainda empurraria o rotulo para a segunda fileira sem necessidade.
-        base = r["texto"].rstrip("_")
-        cauda = r["texto"][len(base):]
-        larg = fitz.get_text_length(base, fontname=FONTE, fontsize=r["corpo"])
-        x0 = r["x"] - larg / 2
-        fila, ocupado = 0, por_linha.setdefault(r["y_base"], {})
-        while ocupado.get(fila, -1e9) > x0 - 0.08 * r["corpo"]:
-            fila += 1
-        ocupado[fila] = x0 + larg
-        y = r["y_base"] + fila * r["corpo"] * 1.05
+    fonte = _fonte_nomes()
+    por_linha, postos = {}, []
+    for r in rotulos:
+        if r["texto"]:
+            por_linha.setdefault(round(r["y_base"], 1), []).append(r)
+    for r, fila, x0, _ in (q for k in sorted(por_linha) for q in _filas(por_linha[k], fonte)):
+        t, c = com_simbolos(r["texto"]), r["corpo"]
+        passo = 1.05 * c if r.get("lado") == "baixo" else -1.05 * c
+        y = r["y_base"] + fila * passo
         if desenhar:
-            pg.insert_text((x0, y), base + cauda, fontname=FONTE,
-                           fontsize=r["corpo"], color=cor)
-        postos.append({"x0": x0, "y": y, "texto": base + cauda, "corpo": r["corpo"],
+            base, simb = _partes(t)
+            pg.insert_text((x0, y), base, fontname="nomes", fontfile=FONTE_NOMES,
+                           fontsize=c, color=cor)
+            if simb:
+                # maior e com contorno (render_mode 2) para engrossar o traco
+                pg.insert_text((x0 + fonte.text_length(base, fontsize=c), y), simb,
+                               fontname="nomes", fontfile=FONTE_NOMES,
+                               fontsize=c * SIMB_ESCALA, color=cor, fill=cor,
+                               render_mode=2, border_width=0.03)
+        postos.append({"x0": x0, "y": y, "texto": r["texto"], "corpo": c,
                        "x": r["x"], "y_base": r["y_base"]})
     return postos
 

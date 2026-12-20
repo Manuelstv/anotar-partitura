@@ -557,7 +557,10 @@
   /* PRETO fixo, nao currentColor: o fundo aqui e a partitura branca, e o tema
      escuro herdava cinza-claro — os nomes ficavam ilegiveis. Preto tambem e o
      que o PDF estampa, entao o overlay mostra o resultado de verdade. */
-  .palco svg text { fill: #111; font-family: Helvetica, Arial, sans-serif;
+  /* a MESMA fonte que o PDF estampa (DejaVu Sans recortada), para o editor mostrar o
+     resultado de verdade, com sustenido e bemol do tamanho da letra */
+  @font-face { font-family: "NomesNota"; src: url("fonte_nomes.ttf?v=72"); }
+  .palco svg text { fill: #111; font-family: "NomesNota", Helvetica, Arial, sans-serif;
                     pointer-events: none; }
   /* ALVO DE TOQUE: o nome tem ~8pt de altura, alvo pequeno demais para o dedo.
      Quem recebe o clique e um retangulo invisivel bem maior em volta. */
@@ -756,7 +759,7 @@
 
 </div>
 
-<script src="sax.js?v=66"></script>
+<script src="sax.js?v=72"></script>
 <script type="module">
 const $ = (s) => document.querySelector(s);
 const zona = $("#zona"), entrada = $("#arquivo"), lista = $("#lista");
@@ -839,7 +842,7 @@ if ("serviceWorker" in navigator) {
 // continua respondendo e mostra o andamento pagina a pagina. Aqui fica so o "telefone":
 // cada pedido vai com um id e a resposta volta com o mesmo id.
 let pyPromise = null;
-const V = "?v=66";
+const V = "?v=72";
 let aoProgresso = null;          // quem esta processando agora recebe o andamento
 
 function pegarPy() {
@@ -1630,6 +1633,12 @@ function montarEditor(cartao, ctx) {
   };
 
   const NS = "http://www.w3.org/2000/svg";
+  // igual a com_simbolos do anotar_partitura.py: # e b viram os simbolos so em nome de
+  // nota; o texto guardado continua com # e b, que e o que se digita no campo
+  const RE_NOME_SIMB = /^(Do|Re|Mi|Fa|Sol|La|Si|[A-G])(#{1,2}|b{1,2})?$/;
+  const comSimbolos = t => RE_NOME_SIMB.test(t)
+    ? t.replace(/#/g, "\u266F").replace(/(.)(b+)$/, (_, a, bs) => a + "\u266D".repeat(bs.length))
+    : t;
   const redesenhar = () => {
     svg.textContent = "";
     ctx.rotulos.forEach((r, k) => {
@@ -1655,7 +1664,16 @@ function montarEditor(cartao, ctx) {
       }
       el.setAttribute("y", r.y);
       el.setAttribute("font-size", r.corpo);
-      el.textContent = r.texto;
+      // como no PDF: o sustenido/bemol num pedaco a parte, 30% maior
+      const t = comSimbolos(r.texto), m = t.match(/^(.*?)([\u266F\u266D]*)$/);
+      el.textContent = m[1];
+      if (m[2]) {
+        const sb = document.createElementNS(NS, "tspan");
+        sb.setAttribute("font-size", 1.3 * r.corpo);
+        sb.setAttribute("class", "simb");
+        sb.textContent = m[2];
+        el.append(sb);
+      }
       g.append(alvo, el);
       g.addEventListener("click", ev => {
         if (!edicao) return;                 // no modo tocar a partitura e do player
