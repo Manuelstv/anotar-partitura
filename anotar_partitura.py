@@ -1174,25 +1174,16 @@ def _partes(t):
     return t[:i], t[i:]
 
 
+ESTREITA = 0.85         # o nome sai com 85% da largura (cabe mais nome entre notas juntas)
+
+
 def _largura(fonte, t, c):
     base, simb = _partes(t)
-    return (fonte.text_length(base, fontsize=c)
-            + fonte.text_length(simb, fontsize=c * SIMB_ESCALA))
+    return ESTREITA * (fonte.text_length(base, fontsize=c)
+                       + fonte.text_length(simb, fontsize=c * SIMB_ESCALA))
 
 
 CORPO_MIN = 0.55        # menor letra num trecho rapido, em fracao do corpo cheio
-CORPO_LETRA = 0.85      # trecho onde o do-re-mi nao cabe com ao menos isto do cheio -> letras
-LETRA_DE = {"Do": "C", "Re": "D", "Mi": "E", "Fa": "F", "Sol": "G", "La": "A", "Si": "B"}
-
-
-def em_letra(texto):
-    """"Fa#" -> "F#", "Sib" -> "Bb". Ja em letra, ou nao e nome de nota: sai igual."""
-    m = RE_NOME_SIMB.match(texto)
-    if not m or m.group(1) not in LETRA_DE:
-        return texto
-    return LETRA_DE[m.group(1)] + (m.group(2) or "")
-
-
 def _espalhar(centros, larguras, folga):
     """Posicao x0 de cada nome, o mais perto possivel do centro da sua nota, sem encostar:
     os que se sobrepoem viram um bloco centrado na media das suas notas."""
@@ -1224,9 +1215,7 @@ def escrever(pg, rotulos, cor, desenhar=True):
     toda ficou minuscula; 2a fileira (nome em cima de nome) o Manuel recusou. Por isso
     o tamanho e por TRECHO: nomes vizinhos que se apertam formam um trecho, e o trecho
     inteiro usa o maior tamanho que cabe (no minimo CORPO_MIN do cheio). Onde ha espaco,
-    o nome fica cheio. Trecho onde o do-re-mi so caberia abaixo de CORPO_LETRA sai em
-    letras (C D E), que cabem ~2x maiores. Se nem assim cabe, o trecho se espalha um
-    pouco (`_espalhar`).
+    o nome fica cheio. Se nem assim cabe, o trecho se espalha um pouco (`_espalhar`).
 
     Devolve onde cada nome FICOU: `[{x0, y, texto, corpo}]`. Com `desenhar=False` so
     calcula, sem tocar na pagina — e o que o editor usa para desenhar por cima da previa
@@ -1253,20 +1242,14 @@ def escrever(pg, rotulos, cor, desenhar=True):
         return sorted(cap)
 
     def tamanho(cap):
-        # o que cabe em 75% dos pares; os 25% mais apertados se espalham um pouco (com
-        # 90% a pagina do Sambrass voltava a ficar miuda)
-        return min(cheio, cap[len(cap) // 4]) if cap else cheio
+        # o que cabe em metade dos pares; a outra metade se espalha um pouco. Exigir
+        # 75% ou 90% deixava o Sambrass miudo.
+        return min(cheio, cap[len(cap) // 2]) if cap else cheio
 
-    # Uma notacao e um tamanho por PAGINA (pular entre "Sol" grande e "G" pequeno
-    # atrapalha a leitura). Se o do-re-mi so cabe abaixo de CORPO_LETRA do cheio, a pagina
-    # sai em letras (C D E), que cabem ~2x maiores — escolha do Manuel.
+    # Um tamanho por PAGINA: tamanho por trecho pulava de nota em nota. Letras (C D E)
+    # caberiam ~2x maiores, mas o Manuel precisa do do-re-mi.
     conv = lambda t: t
-    c = tamanho(capacidade(conv))
-    if c < cheio * CORPO_LETRA:
-        c_letra = tamanho(capacidade(em_letra))
-        if c_letra > c:
-            conv, c = em_letra, c_letra
-    c = max(c, cheio * CORPO_MIN)
+    c = max(tamanho(capacidade(conv)), cheio * CORPO_MIN)
     postos = []
     for rs in linhas:
         textos = [conv(r["texto"]) for r in rs]
@@ -1277,14 +1260,16 @@ def escrever(pg, rotulos, cor, desenhar=True):
             y = r["y_base"]
             if desenhar:
                 base, simb = _partes(t)
+                # estreita em torno do comeco do nome (x0, y)
+                aperto = (fitz.Point(x0, y), fitz.Matrix(ESTREITA, 1))
                 pg.insert_text((x0, y), base, fontname="nomes", fontfile=FONTE_NOMES,
-                               fontsize=c, color=cor)
+                               fontsize=c, color=cor, morph=aperto)
                 if simb:
                     # maior e com contorno (render_mode 2) para engrossar o traco
                     pg.insert_text((x0 + fonte.text_length(base, fontsize=c), y), simb,
                                    fontname="nomes", fontfile=FONTE_NOMES,
                                    fontsize=c * SIMB_ESCALA, color=cor, fill=cor,
-                                   render_mode=2, border_width=0.03)
+                                   render_mode=2, border_width=0.03, morph=aperto)
             # corpo = o cheio, que e o que volta do editor para refazer a conta;
             # corpo_vis e exibe = o que ficou na pagina, para o editor desenhar igual
             postos.append({"x0": x0, "y": y, "texto": r["texto"], "corpo": r["corpo"],
