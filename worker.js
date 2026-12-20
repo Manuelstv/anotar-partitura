@@ -38,6 +38,10 @@ const ops = {
                        "player_html.py", "sax.js", "player_js.js"]) {
       py.FS.writeFile("/" + arq, await (await fetch(arq + v)).text());
     }
+    // fonte dos nomes (DejaVu Sans recortada, com sustenido e bemol): binario, por isso
+    // sem .text(); o anotar_partitura.py procura ela ao lado dele, em "/"
+    py.FS.writeFile("/fonte_nomes.ttf",
+                    new Uint8Array(await (await fetch("fonte_nomes.ttf" + v)).arrayBuffer()));
     py.runPython("import sys; sys.path.insert(0, '/')\nimport anotar_partitura, analise");
     py.globals.set("_progresso", progresso);
   },
