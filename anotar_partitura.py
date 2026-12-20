@@ -783,21 +783,44 @@ def duracao_das(cabecas, pausas, vert, beams, bandeiras, pontos, barras, esp):
 
 
 # --------------------------------------------------------------------- leitura
-def _filas(rotulos, fonte=None):
-    """Em que fileira cada nome cai (0 = a primeira), pela mesma regra do `escrever`:
-    o nome que encosta no vizinho da esquerda sobe uma fileira. Devolve
-    `[(rotulo, fila, x0, x1)]`."""
+APERTO_MIN = 0.60       # quanto um nome pode encolher para nao ir a uma 2a fileira bloqueada
+
+
+def _filas(rotulos, fonte=None, tem_tinta=None):
+    """Em que fileira cada nome cai (0 = a primeira): o nome que encosta no vizinho da
+    esquerda sobe uma fileira. Mas se essa fileira bateria em tinta (`tem_tinta`: numeros
+    de pistao, cifra, colchete), o nome fica na 1a, encolhido ate APERTO_MIN, e so se
+    afasta para a direita se nem assim couber. O encolhimento fica em `r["aperto"]`, que
+    vai e volta pelo editor: sem os obstaculos, o PDF baixado do site sai igual.
+    Devolve `[(rotulo, fila, x0, x1, corpo)]`."""
     fonte = fonte or _fonte_nomes()
     ocupado, saida = {}, []
     for r in sorted((r for r in rotulos if r["texto"]), key=lambda r: r["x"]):
         c = r["corpo"]
-        larg = _largura(fonte, com_simbolos(r["texto"]), c)
-        x0 = r["x"] - larg / 2
-        fila = 0
-        while ocupado.get(fila, -1e9) > x0 - 0.1 * c:
-            fila += 1
-        ocupado[fila] = x0 + larg
-        saida.append((r, fila, x0, x0 + larg))
+        w1 = _largura(fonte, com_simbolos(r["texto"]), 1.0)
+        passo = 1.05 * c if r.get("lado") == "baixo" else -1.05 * c
+
+        def na_fila0(cc):
+            x0 = max(r["x"] - w1 * cc / 2, ocupado.get(0, -1e9) + 0.1 * c)
+            return 0, x0, cc
+
+        if r.get("aperto"):
+            fila, x0, cc = na_fila0(c * r["aperto"])
+        else:
+            x0, fila = r["x"] - w1 * c / 2, 0
+            while ocupado.get(fila, -1e9) > x0 - 0.1 * c:
+                fila += 1
+            cc = c
+            if fila:
+                y = r["y_base"] + fila * passo
+                if tem_tinta and tem_tinta(x0, x0 + w1 * c, y - 0.8 * c, y + 0.2 * c):
+                    # cabe na 1a fileira com que tamanho, centrado na nota?
+                    livre = 2 * (r["x"] - ocupado.get(0, -1e9) - 0.1 * c)
+                    cc = max(min(c, livre / w1), c * APERTO_MIN)
+                    r["aperto"] = cc / c
+                    fila, x0, cc = na_fila0(cc)
+        ocupado[fila] = x0 + w1 * cc
+        saida.append((r, fila, x0, x0 + w1 * cc, cc))
     return saida
 
 
@@ -818,7 +841,7 @@ def lado_dos_nomes(faixas, rotulos=()):
         por_sis.setdefault(r.get("sistema"), []).append(r)
     for f in faixas:
         c, alto = f["corpo"], f["cima"]
-        for r, fila, x0, x1 in _filas(por_sis.get(f["sistema"], [])):
+        for r, fila, x0, x1, _ in _filas(por_sis.get(f["sistema"], [])):
             if not fila:
                 continue
             y = f["cima"] - fila * 1.05 * c
@@ -858,6 +881,7 @@ def ler_notas(pg, sistema, com_pausas=False, dados=None, com_repeticoes=False,
         glifos = glifos_de_contorno(caminhos, sistemas)
     rotulos, existentes, pausas, pontas, repeticoes = [], [], [], [], []
     faixas = []
+    tinta = _tinta_da_pagina(pg)
     # Segno, coda e afins vem nas fontes de TEXTO musical (BravuraText, LelandText...).
     # Nao sao nota nem texto para o resto do programa, mas sao tinta em cima da pauta:
     # sem isto o nome caia em cima do segno.
@@ -1078,9 +1102,14 @@ def ler_notas(pg, sistema, com_pausas=False, dados=None, com_repeticoes=False,
         caixas = [c for c in caixas if c[3] > base_l and c[2] < limite and cobre(c[0], c[1])]
         # Sem altura livre (a escada ocupa o vao inteiro): a que bate em menos tinta; no
         # empate, a mais perto da propria pauta.
+        # A tinta conta tambem pela pagina desenhada: no modo foto os numeros de pistao
+        # do trompete nao entram na lista de formas, e a faixa caia em cima deles.
+        meios = [(h["x0"] + h["x1"]) / 2 for h in cabecas]
         y, melhor = proprio, None
-        while y <= max(y_baixo, proprio):
+        while y <= max(y_baixo, proprio, base_l + 0.5 * (limite - base_l)):
             n = sum(c[2] < y + corpo * 0.25 and c[3] > y - corpo * 0.8 for c in caixas)
+            n += sum(tinta(m - 0.6 * corpo, m + 0.6 * corpo, y - 0.75 * corpo,
+                           y + 0.15 * corpo) for m in meios)
             if melhor is None or n < melhor[0]:
                 melhor = (n, y)
             if n == 0:
@@ -1159,7 +1188,8 @@ def ler_notas(pg, sistema, com_pausas=False, dados=None, com_repeticoes=False,
         fim["dur_total"] += ini["dur_total"]
 
     # ---- lado dos nomes, um so para a pagina inteira (misturar confunde a leitura)
-    if lado_dos_nomes(faixas, rotulos) == "baixo":
+    lado = lado_dos_nomes(faixas, rotulos)
+    if lado == "baixo":
         y_de = {f["sistema"]: f["baixo"] for f in faixas}
         for r in rotulos:
             r["y_base"] = y_de[r["sistema"]]
@@ -1217,6 +1247,25 @@ def _largura(fonte, t, c):
             + fonte.text_length(simb, fontsize=c * SIMB_ESCALA))
 
 
+def _tinta_da_pagina(pg, dpi=72):
+    """Funcao (x0, x1, y0, y1) -> ha tinta ali? Olha a pagina desenhada ANTES dos nomes,
+    entao pega tudo o que esta impresso: numero de pistao, cifra, colchete, letra. A
+    lista de formas do leitor nao serve aqui: no modo foto, numeros pequenos nao entram
+    nela."""
+    cache = {}
+
+    def tem(x0, x1, y0, y1):
+        if "px" not in cache:
+            pm = pg.get_pixmap(dpi=dpi, colorspace=fitz.csGRAY)
+            cache["px"] = (pm.samples, pm.w, pm.h, dpi / 72.0)
+        sm, w, h, k = cache["px"]
+        a, b = max(int((x0 - pg.rect.x0) * k), 0), min(int((x1 - pg.rect.x0) * k) + 1, w)
+        c, d = max(int((y0 - pg.rect.y0) * k), 0), min(int((y1 - pg.rect.y0) * k) + 1, h)
+        escuros = sum(1 for yy in range(c, d) for v in sm[yy * w + a: yy * w + b] if v < 128)
+        return escuros > 2
+    return tem
+
+
 def escrever(pg, rotulos, cor, desenhar=True):
     """Estampa os rotulos numa faixa por sistema, cada nome centrado na sua nota.
 
@@ -1235,8 +1284,10 @@ def escrever(pg, rotulos, cor, desenhar=True):
     for r in rotulos:
         if r["texto"]:
             por_linha.setdefault(round(r["y_base"], 1), []).append(r)
-    for r, fila, x0, _ in (q for k in sorted(por_linha) for q in _filas(por_linha[k], fonte)):
-        t, c = com_simbolos(r["texto"]), r["corpo"]
+    tinta = _tinta_da_pagina(pg)
+    for r, fila, x0, _, c in (q for k in sorted(por_linha)
+                              for q in _filas(por_linha[k], fonte, tinta)):
+        t = com_simbolos(r["texto"])
         passo = 1.05 * c if r.get("lado") == "baixo" else -1.05 * c
         y = r["y_base"] + fila * passo
         if desenhar:
@@ -1249,7 +1300,8 @@ def escrever(pg, rotulos, cor, desenhar=True):
                                fontname="nomes", fontfile=FONTE_NOMES,
                                fontsize=c * SIMB_ESCALA, color=cor, fill=cor,
                                render_mode=2, border_width=0.03)
-        postos.append({"x0": x0, "y": y, "texto": r["texto"], "corpo": c,
+        postos.append({"x0": x0, "y": y, "texto": r["texto"], "corpo": r["corpo"],
+                       "corpo_vis": c, "aperto": r.get("aperto"), "lado": r.get("lado"),
                        "x": r["x"], "y_base": r["y_base"]})
     return postos
 
@@ -1499,7 +1551,11 @@ def ler_pagina_como_imagem(pg, sistema, dpi=DPI_PAUTA_EM_IMAGEM):
     except bitmap.ImagemIlegivel:
         return []
     molde = fitz.open()
-    rotulos, _ = ler_notas(molde.new_page(width=pix.width, height=pix.height), sistema,
+    pg_molde = molde.new_page(width=pix.width, height=pix.height)
+    # a imagem vai junto para a pagina-molde: o leitor olha a tinta dela para nao pousar
+    # os nomes em cima de numero de pistao, cifra ou letra
+    pg_molde.insert_image(pg_molde.rect, pixmap=pix)
+    rotulos, _ = ler_notas(pg_molde, sistema,
                            dados=pre)
     molde.close()
     k = 72.0 / dpi
@@ -1579,6 +1635,8 @@ def anotar_bytes(dados, sistema="letras", limpar=False, cor=(0, 0, 0), saida="pd
             editaveis.append({"pagina": pg.number, "x": round(p["x"], 2),
                               "y_base": round(p["y_base"], 2),
                               "corpo": round(p["corpo"], 2), "texto": p["texto"],
+                              "corpo_vis": round(p["corpo_vis"], 2),
+                              "aperto": p["aperto"], "lado": p["lado"],
                               "x0": round(p["x0"], 2), "y": round(p["y"], 2)})
         total += len(rotulos)
         por_pagina.append(len(rotulos))
