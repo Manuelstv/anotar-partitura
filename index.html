@@ -559,7 +559,7 @@
      que o PDF estampa, entao o overlay mostra o resultado de verdade. */
   /* a MESMA fonte que o PDF estampa (DejaVu Sans recortada), para o editor mostrar o
      resultado de verdade, com sustenido e bemol do tamanho da letra */
-  @font-face { font-family: "NomesNota"; src: url("fonte_nomes.ttf?v=67"); }
+  @font-face { font-family: "NomesNota"; src: url("fonte_nomes.ttf?v=68"); }
   .palco svg text { fill: #111; font-family: "NomesNota", Helvetica, Arial, sans-serif;
                     pointer-events: none; }
   /* ALVO DE TOQUE: o nome tem ~8pt de altura, alvo pequeno demais para o dedo.
@@ -759,7 +759,7 @@
 
 </div>
 
-<script src="sax.js?v=67"></script>
+<script src="sax.js?v=68"></script>
 <script type="module">
 const $ = (s) => document.querySelector(s);
 const zona = $("#zona"), entrada = $("#arquivo"), lista = $("#lista");
@@ -842,7 +842,7 @@ if ("serviceWorker" in navigator) {
 // continua respondendo e mostra o andamento pagina a pagina. Aqui fica so o "telefone":
 // cada pedido vai com um id e a resposta volta com o mesmo id.
 let pyPromise = null;
-const V = "?v=67";
+const V = "?v=68";
 let aoProgresso = null;          // quem esta processando agora recebe o andamento
 
 function pegarPy() {
@@ -1664,7 +1664,16 @@ function montarEditor(cartao, ctx) {
       }
       el.setAttribute("y", r.y);
       el.setAttribute("font-size", r.corpo);
-      el.textContent = comSimbolos(r.texto);
+      // como no PDF: o sustenido/bemol num pedaco a parte, 30% maior
+      const t = comSimbolos(r.texto), m = t.match(/^(.*?)([\u266F\u266D]*)$/);
+      el.textContent = m[1];
+      if (m[2]) {
+        const sb = document.createElementNS(NS, "tspan");
+        sb.setAttribute("font-size", 1.3 * r.corpo);
+        sb.setAttribute("class", "simb");
+        sb.textContent = m[2];
+        el.append(sb);
+      }
       g.append(alvo, el);
       g.addEventListener("click", ev => {
         if (!edicao) return;                 // no modo tocar a partitura e do player

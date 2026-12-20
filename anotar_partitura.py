@@ -1028,6 +1028,29 @@ def ler_notas(pg, sistema, com_pausas=False, dados=None, com_repeticoes=False,
         y_baixo = max(piso + corpo * 1.15, base_l + span * 0.62)
         if y_baixo > limite - corpo * 0.35:
             y_baixo = max(limite - corpo * 0.35, base_l + span * 0.62)
+        # A conta acima desce ate passar de TODA a tinta da metade de cima do vao. Quando
+        # o PDF ja traz nomes em escada sobre o sistema de baixo, os degraus mais baixos
+        # da escada caem nessa metade, e a faixa ia parar no meio deles (Negra ron).
+        # Por isso: a primeira altura livre logo abaixo da tinta DESTE sistema.
+        proprio = base_l + span * 0.62
+        for h in cabecas:
+            if h["y"] > base_l:
+                proprio = max(proprio, h["y"] + span * 0.32 + corpo * 1.15)
+        caixas = ([(f["x0"], f["x1"], f["y0"], f["y1"]) for f in formas]
+                  + [(t["bbox"][0], t["bbox"][2], t["bbox"][1], t["bbox"][3]) for t in textos]
+                  + [(x0, x1, y0, y1) for x0, y0, x1, y1 in simbolos])
+        caixas = [c for c in caixas if c[3] > base_l and c[2] < limite and cobre(c[0], c[1])]
+        # Sem altura livre (a escada ocupa o vao inteiro): a que bate em menos tinta; no
+        # empate, a mais perto da propria pauta.
+        y, melhor = proprio, None
+        while y <= max(y_baixo, proprio):
+            n = sum(c[2] < y + corpo * 0.25 and c[3] > y - corpo * 0.8 for c in caixas)
+            if melhor is None or n < melhor[0]:
+                melhor = (n, y)
+            if n == 0:
+                break
+            y += corpo * 0.1
+        y_baixo = melhor[1]
         faixas.append({"sistema": sidx, "cima": y_cima, "baixo": y_baixo,
                        "topo": topo, "base": base_l, "span": span,
                        "acima": acima, "limite": limite})
@@ -1139,6 +1162,23 @@ def com_simbolos(texto):
     return m.group(1) + m.group(2).replace("#", "\u266f").replace("b", "\u266d")
 
 
+SIMB_ESCALA = 1.3       # o sustenido/bemol da DejaVu sai mais baixo e fino que a letra
+
+
+def _partes(t):
+    """"Fa♯" -> ("Fa", "♯"); sem simbolo, o resto vem vazio."""
+    i = len(t)
+    while i and t[i - 1] in "\u266f\u266d":
+        i -= 1
+    return t[:i], t[i:]
+
+
+def _largura(fonte, t, c):
+    base, simb = _partes(t)
+    return (fonte.text_length(base, fontsize=c)
+            + fonte.text_length(simb, fontsize=c * SIMB_ESCALA))
+
+
 def _espalhar(centros, larguras, folga):
     """Posicao (x0) de cada nome, sem sobrepor, o mais perto possivel da sua nota.
 
@@ -1192,7 +1232,7 @@ def escrever(pg, rotulos, cor, desenhar=True):
         rs.sort(key=lambda r: r["x"])
         textos = [com_simbolos(r["texto"]) for r in rs]
         corpo = rs[0]["corpo"]
-        larg = [fonte.text_length(t, fontsize=corpo) for t in textos]
+        larg = [_largura(fonte, t, corpo) for t in textos]
         folga = 0.25 * corpo
         for i in range(len(rs) - 1):
             cabe = rs[i + 1]["x"] - rs[i]["x"] - folga
@@ -1208,8 +1248,15 @@ def escrever(pg, rotulos, cor, desenhar=True):
             c = r["corpo"] * escala
             y = r["y_base"]
             if desenhar:
-                pg.insert_text((x0, y), t, fontname="nomes", fontfile=FONTE_NOMES,
+                base, simb = _partes(t)
+                pg.insert_text((x0, y), base, fontname="nomes", fontfile=FONTE_NOMES,
                                fontsize=c, color=cor)
+                if simb:
+                    # maior e com contorno (render_mode 2) para engrossar o traco
+                    pg.insert_text((x0 + fonte.text_length(base, fontsize=c), y), simb,
+                                   fontname="nomes", fontfile=FONTE_NOMES,
+                                   fontsize=c * SIMB_ESCALA, color=cor, fill=cor,
+                                   render_mode=2, border_width=0.03)
             postos.append({"x0": x0, "y": y, "texto": r["texto"], "corpo": c,
                            "x": r["x"], "y_base": r["y_base"]})
     return postos
