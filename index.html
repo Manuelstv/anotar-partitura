@@ -756,7 +756,7 @@
 
 </div>
 
-<script src="sax.js?v=64"></script>
+<script src="sax.js?v=66"></script>
 <script type="module">
 const $ = (s) => document.querySelector(s);
 const zona = $("#zona"), entrada = $("#arquivo"), lista = $("#lista");
@@ -835,23 +835,46 @@ if ("serviceWorker" in navigator) {
 }
 
 // ---- Pyodide sob demanda: so baixa quando chega o primeiro arquivo
+// Ele roda no worker.js, numa thread separada: enquanto le um arquivo longo, a pagina
+// continua respondendo e mostra o andamento pagina a pagina. Aqui fica so o "telefone":
+// cada pedido vai com um id e a resposta volta com o mesmo id.
 let pyPromise = null;
-const V = "?v=64";
+const V = "?v=66";
+let aoProgresso = null;          // quem esta processando agora recebe o andamento
 
 function pegarPy() {
   if (pyPromise) return pyPromise;
   pyPromise = (async () => {
     progresso({ texto: "A fé nao costumaa faiar.", indet: true });
-    const { loadPyodide } = await import("https://cdn.jsdelivr.net/pyodide/v0.28.3/full/pyodide.mjs");
-    const py = await loadPyodide({ indexURL: "https://cdn.jsdelivr.net/pyodide/v0.28.3/full/" });
-    await py.loadPackage("pymupdf");
-    // os dois .js entram no FS do Pyodide junto: o player_html.py os EMBUTE no arquivo
-    // gerado, e no navegador ele nao tem outro jeito de ler um irmao do lado
-    for (const arq of ["anotar_partitura.py", "analise.py", "bitmap.py",
-                       "player_html.py", "sax.js", "player_js.js"]) {
-      py.FS.writeFile("/" + arq, await (await fetch(arq + V)).text());
-    }
-    py.runPython("import sys; sys.path.insert(0, '/')\nimport anotar_partitura, analise");
+    const w = new Worker("worker.js" + V, { type: "module" });
+    const pedidos = new Map();
+    let proxId = 0;
+    w.onmessage = (ev) => {
+      const m = ev.data;
+      if (m.tipo === "progresso") { aoProgresso?.(m.feitas, m.total); return; }
+      const p = pedidos.get(m.id);
+      pedidos.delete(m.id);
+      if (m.erro !== undefined) p.falha(new Error(m.erro)); else p.ok(m.valor);
+    };
+    w.onerror = (ev) => {
+      for (const p of pedidos.values()) p.falha(new Error(ev.message || "worker caiu"));
+      pedidos.clear();
+    };
+    const chamar = (op, args = {}, transferir = []) => new Promise((ok, falha) => {
+      const id = ++proxId;
+      pedidos.set(id, { ok, falha });
+      w.postMessage({ id, op, ...args }, transferir);
+    });
+    const py = {
+      chamar,
+      // roda codigo Python com essas variaveis globais e devolve o ultimo valor,
+      // ja convertido (bytes -> Uint8Array, tupla -> Array)
+      rodar: (codigo, globais) => chamar("rodar", { codigo, globais }),
+      // `bytes` e TRANSFERIDO para o worker: depois desta chamada ele fica vazio aqui
+      gravar: (caminho, bytes) => chamar("gravar", { caminho, bytes }, [bytes.buffer]),
+      apagar: (caminho) => chamar("apagar", { caminho }),
+    };
+    await chamar("iniciar", { v: V });
     return py;
   })();
   return pyPromise;
@@ -862,13 +885,8 @@ function pegarPy() {
 let cvPromise = null;
 function prepararImagem(py) {
   if (cvPromise) return cvPromise;
-  cvPromise = (async () => {
-    progresso({ texto: "Primeira imagem: baixando o leitor de pixels (11 MB).", indet: true });
-    await py.loadPackage("opencv-python");
-    py.FS.writeFile("/templates_bitmap.json",
-                    await (await fetch("templates_bitmap.json" + V)).text());
-    py.runPython("import bitmap; bitmap.carregar_banco('/templates_bitmap.json')");
-  })();
+  progresso({ texto: "Primeira imagem: baixando o leitor de pixels (11 MB).", indet: true });
+  cvPromise = py.chamar("imagem", { v: V });
   return cvPromise;
 }
 
@@ -1401,7 +1419,12 @@ function montarAnalise(info, ctx) {
   return d;
 }
 
-async function processar(arquivos) {
+// Agora a pagina nao congela enquanto le, entao da para soltar outro arquivo no meio da
+// leitura. Os lotes entram numa fila e esperam o anterior acabar: o andamento na tela e
+// um so, e o Python le um arquivo por vez de qualquer jeito.
+let filaDeLotes = Promise.resolve();
+let seqArquivo = 0;   // nome unico no disco do Python: o editor de cada cartao le o seu
+function processar(arquivos) {
   const todos = [...arquivos];
   if (!todos.length) return;
 
@@ -1423,7 +1446,13 @@ async function processar(arquivos) {
     }
   }
   if (!fila.length) { progresso({ on: false }); return; }
+  // o cartao ja apareceu ("na fila"); so a LEITURA espera o lote anterior acabar
+  const lote = filaDeLotes.then(() => lerLote(fila));
+  filaDeLotes = lote.catch(() => {});
+  return lote;
+}
 
+async function lerLote(fila) {
   const py = await pegarPy();
   const sistema = document.querySelector('input[name=sistema]:checked').value;
   // so a ENTRADA em imagem precisa do opencv; saida em PNG e rasterizacao do PyMuPDF
@@ -1433,27 +1462,35 @@ async function processar(arquivos) {
     const { f, cartao, imagem } = fila[i];
     progresso({ texto: `Lendo ${f.name}`, feito: i, total: fila.length });
     cartao.marcar("trabalhando", "lendo…");
-    await new Promise(r => setTimeout(r, 20));
+    aoProgresso = (feitas, total) => {
+      progresso({ texto: `Lendo ${f.name}: página ${feitas} de ${total}`,
+                  feito: feitas, total });
+      cartao.marcar("trabalhando", `página ${feitas} de ${total}…`);
+    };
     try {
-      const noFS = "/entrada_" + i + ".bin";
-      py.FS.writeFile("/entrada.pdf", new Uint8Array(await f.arrayBuffer()));
-      py.FS.writeFile(noFS, py.FS.readFile("/entrada.pdf"));
-      py.globals.set("_sistema", sistema);
-      py.globals.set("_titulo", f.name.replace(/\.[^.]+$/, ""));
-      // sem opcao para escolher: sai no mesmo formato que entrou
-      py.globals.set("_saida_fmt", imagem ? "imagem" : "pdf");
-      const ler = () => py.runPython(`
+      // uma copia so, por arquivo: e dela que o editor, o baixar e o HTML leem depois
+      const noFS = "/entrada_" + (++seqArquivo) + ".bin";
+      await py.gravar(noFS, new Uint8Array(await f.arrayBuffer()));
+      const globais = { _fsin: noFS, _sistema: sistema,
+                        _titulo: f.name.replace(/\.[^.]+$/, ""),
+                        // sem opcao para escolher: sai no mesmo formato que entrou
+                        _saida_fmt: imagem ? "imagem" : "pdf",
+                        _parar: !cvPromise };
+      const ler = () => py.rodar(`
 import json, anotar_partitura as A, analise, pymupdf
-_dados = open("/entrada.pdf","rb").read()
+_dados = open(_fsin,"rb").read()
 # estampar=False: a previa sai LIMPA e os nomes vem na lista rel["rotulos"], para o
 # editor desenhar por cima. O arquivo final so e gerado quando o usuario clica em baixar,
 # ja com as edicoes dele. (Sem acento grave aqui dentro: isso vive numa template string
 # do JS e um acento grave fecharia a string no meio do Python.)
-_saida, _rel = A.anotar_bytes(_dados, sistema=_sistema,
-                              saida=_saida_fmt, estampar=False)
+# _parar: sem o leitor de imagem carregado, a 1a pagina com a pauta em figura encerra a
+# leitura, que vai ser refeita com ele. Ler o resto agora seria trabalho jogado fora.
+_saida, _rel = A.anotar_bytes(_dados, sistema=_sistema, saida=_saida_fmt,
+                              estampar=False, progresso=_progresso,
+                              parar_sem_leitor=_parar)
 _previa = b""
 _info, _cifras = None, b""
-if _rel["total"]:
+if _rel["total"] and not _rel["falta_leitor_de_imagem"]:
     if _rel["formato"] == "png":
         _previa = _saida                      # a saida JA e a imagem: serve de previa
     else:
@@ -1482,20 +1519,18 @@ if _info and _info.get("leitura"):
         _cifras = analise.folha_de_notas_docx(_info, _titulo) or b""
     except Exception:
         _cifras = b""
-(_saida, _previa, json.dumps({"rel": _rel, "info": _info}), _cifras)
-`);
-      let res = ler();
-      let [pdfOut, previaOut, extra, cifrasOut] = res.toJs({ create_proxies: false });
-      res.destroy?.();
+# o PDF anotado (_saida) NAO volta para a pagina: ela so usa a previa, e o arquivo final
+# e gerado no clique de baixar. Eram 17 MB atravessando de uma thread para outra a toa.
+(_previa, json.dumps({"rel": _rel, "info": _info}), _cifras)
+`, globais);
+      let [previaOut, extra, cifrasOut] = await ler();
       // PDF com a pauta colada como figura: so depois de ler se descobre que ele precisa
       // do leitor de pixels. Carrega e le de novo.
       if (JSON.parse(extra).rel.falta_leitor_de_imagem) {
         await prepararImagem(py);
         cartao.marcar("trabalhando", "a pauta é uma figura: lendo pelos pixels, demora mais…");
-        await new Promise(r => setTimeout(r, 20));
-        res = ler();
-        [pdfOut, previaOut, extra, cifrasOut] = res.toJs({ create_proxies: false });
-        res.destroy?.();
+        globais._parar = false;
+        [previaOut, extra, cifrasOut] = await ler();
       }
       concluir(cartao, f.name, previaOut, JSON.parse(extra),
                { py, noFS, sistema, cifras: cifrasOut, sozinho: fila.length === 1 });
@@ -1503,8 +1538,7 @@ if _info and _info.get("leitura"):
       falhar(cartao, f, e);
     }
   }
-  // /entrada.pdf e temporario: o que o editor precisa e a copia por arquivo (noFS)
-  try { py.FS.unlink("/entrada.pdf"); } catch (e) {}
+  aoProgresso = null;
   progresso({ texto: "Pronto", feito: fila.length, total: fila.length });
   setTimeout(() => progresso({ on: false }), 1200);
 }
@@ -1768,14 +1802,10 @@ function montarEditor(cartao, ctx) {
     if (n < 0 || n >= total || n === ctx.pagina || !ctx.py) return;
     fechar();
     conta.textContent = "…";
-    ctx.py.globals.set("_fs2", ctx.noFS);
-    ctx.py.globals.set("_pg2", n);
-    const res = ctx.py.runPython(
+    const [png, meta] = await ctx.py.rodar(
       "import anotar_partitura as A, json\n"
       + "_png, _m = A.previa_de(open(_fs2,'rb').read(), _pg2)\n"
-      + "(_png, json.dumps(_m))");
-    const [png, meta] = res.toJs({ create_proxies: false });
-    res.destroy?.();
+      + "(_png, json.dumps(_m))", { _fs2: ctx.noFS, _pg2: n });
     const m = JSON.parse(meta);
     ctx.pagina = m.pagina;
     trocarImg(png);
@@ -1965,17 +1995,13 @@ function montarEditor(cartao, ctx) {
 // Estampa e devolve o arquivo pronto. Mora aqui fora porque baixar e compartilhar querem
 // exatamente o mesmo arquivo — e ele e gerado na HORA, nunca guardado, para sair sempre
 // com as ultimas edicoes do editor de nomes.
-function gerarArquivo(ctx) {
-  ctx.py.globals.set("_rot", JSON.stringify(ctx.rotulos.filter(r => r.texto)));
-  ctx.py.globals.set("_fs", ctx.noFS);
-  ctx.py.globals.set("_fmt", ctx.rel.formato === "png" ? "imagem" : "pdf");
-  const res = ctx.py.runPython(`
+async function gerarArquivo(ctx) {
+  const [bytes, quantos] = await ctx.py.rodar(`
 import json, anotar_partitura as A
 _b, _r = A.estampar_bytes(open(_fs,"rb").read(), json.loads(_rot), saida=_fmt)
 (_b, _r["total"])
-`);
-  const [bytes, quantos] = res.toJs({ create_proxies: false });
-  res.destroy?.();
+`, { _rot: JSON.stringify(ctx.rotulos.filter(r => r.texto)), _fs: ctx.noFS,
+     _fmt: ctx.rel.formato === "png" ? "imagem" : "pdf" });
   const png = ctx.rel.formato === "png";
   return { bytes, quantos, png,
            tipo: png ? "image/png" : "application/pdf",
@@ -1986,22 +2012,46 @@ _b, _r = A.estampar_bytes(open(_fs,"rb").read(), json.loads(_rot), saida=_fmt)
 // WhatsApp, Drive, e-mail. Nao da para mandar um LINK: o PDF anotado so existe dentro do
 // navegador e o site e estatico, sem servidor onde hospedar. Entao o que viaja e o arquivo.
 async function compartilhar(botao, ctx) {
-  const antes = botao.textContent;
+  const antes = ctx._rotuloShare ||= botao.textContent;
+  // O navegador (o Safari do iPhone, sobretudo) so abre a bandeja logo depois do toque.
+  // O arquivo agora e gerado no worker, e essa espera pode fazer ele recusar. Quando
+  // recusa, o arquivo fica guardado e o SEGUNDO toque abre a bandeja na hora, sem espera.
+  const enviar = async (arq, quantos, segundaVez = false) => {
+    try {
+      await navigator.share({ files: [arq], title: arq.name });
+      botao.textContent = `${quantos} nomes · enviado`;
+    } catch (e) {
+      if (e?.name === "NotAllowedError" && !segundaVez) {
+        ctx._arqPronto = { arq, quantos, edicoes: ctx.rotulos?.map(r => r.texto).join("\u0001") };
+        botao.textContent = "pronto · toque para enviar";
+        return;
+      }
+      // fechar a bandeja sem escolher ninguem NAO e erro: e a pessoa desistindo
+      if (e?.name === "AbortError") botao.textContent = antes;
+      else { botao.textContent = "não deu para compartilhar"; console.error(e); }
+    }
+    setTimeout(() => { if (botao.textContent !== antes) botao.textContent = antes; }, 4000);
+  };
+  // o arquivo guardado so vale se ninguem editou nome desde que ele foi gerado
+  const pronto = ctx._arqPronto;
+  ctx._arqPronto = null;
+  if (pronto && pronto.edicoes === ctx.rotulos?.map(r => r.texto).join("\u0001")) {
+    return enviar(pronto.arq, pronto.quantos, true);   // nenhum await antes: dentro do toque
+  }
   botao.textContent = "gerando…";
   botao.disabled = true;
   try {
-    const { bytes, quantos, tipo, nome } = gerarArquivo(ctx);
+    const { bytes, quantos, tipo, nome } = await gerarArquivo(ctx);
     const arq = new File([bytes], nome, { type: tipo });
     if (!navigator.canShare?.({ files: [arq] })) throw new Error("sem suporte a arquivo");
-    await navigator.share({ files: [arq], title: nome });
-    botao.textContent = `${quantos} nomes · enviado`;
+    botao.disabled = false;
+    await enviar(arq, quantos);
   } catch (e) {
-    // fechar a bandeja sem escolher ninguem NAO e erro: e a pessoa desistindo
-    if (e?.name === "AbortError") { botao.textContent = antes; }
-    else { botao.textContent = "não deu para compartilhar"; console.error(e); }
+    botao.textContent = "não deu para compartilhar";
+    console.error(e);
+    setTimeout(() => { botao.textContent = antes; }, 4000);
   } finally {
     botao.disabled = false;
-    setTimeout(() => { if (botao.textContent !== antes) botao.textContent = antes; }, 4000);
   }
 }
 
@@ -2010,7 +2060,7 @@ async function baixar(botao, ctx) {
   botao.textContent = "gerando…";
   botao.disabled = true;
   try {
-    const { bytes, quantos, tipo, nome } = gerarArquivo(ctx);
+    const { bytes, quantos, tipo, nome } = await gerarArquivo(ctx);
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([bytes], { type: tipo }));
     a.download = nome;
@@ -2097,18 +2147,14 @@ function concluir(cartao, nome, previa, { rel, info }, extra) {
     btHtml.textContent = "gerando…";
     btHtml.disabled = true;
     try {
-      const py = extra.py;
-      py.globals.set("_fsh", extra.noFS);
-      py.globals.set("_nomeh", nome);
       // os rotulos vem do EDITOR quando ha editor: e o que faz o HTML sair com as
       // correcoes ja aplicadas
-      py.globals.set("_roth", JSON.stringify(ctx ? ctx.rotulos : rel.rotulos));
-      const res = py.runPython(
+      const doc = String(await extra.py.rodar(
         "import json, player_html\n"
         + "player_html.html_de(open(_fsh,'rb').read(), _nomeh,\n"
-        + "                    rotulos_prontos=json.loads(_roth))");
-      const doc = res.toString();
-      res.destroy?.();
+        + "                    rotulos_prontos=json.loads(_roth))",
+        { _fsh: extra.noFS, _nomeh: nome,
+          _roth: JSON.stringify(ctx ? ctx.rotulos : rel.rotulos) }));
       const a = document.createElement("a");
       a.href = URL.createObjectURL(new Blob([doc], { type: "text/html;charset=utf-8" }));
       a.download = base + ".html";

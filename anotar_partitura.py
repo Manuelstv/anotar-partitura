@@ -1321,7 +1321,8 @@ def ler_pagina_como_imagem(pg, sistema, dpi=DPI_PAUTA_EM_IMAGEM):
 
 
 def anotar_bytes(dados, sistema="letras", limpar=False, cor=(0, 0, 0), saida="pdf",
-                 dpi_saida=None, estampar=True, dpi_previa=None):
+                 dpi_saida=None, estampar=True, dpi_previa=None, progresso=None,
+                 parar_sem_leitor=False):
     """Anota um PDF **ou uma imagem** em memoria e devolve os bytes + um relatorio.
 
     `saida`: "pdf" (padrao) ou "imagem" — no segundo caso devolve PNG da primeira pagina,
@@ -1329,6 +1330,11 @@ def anotar_bytes(dados, sistema="letras", limpar=False, cor=(0, 0, 0), saida="pd
 
     Mesmo nucleo usado pela linha de comando; existe separado para a versao web, que nao
     tem sistema de arquivos.
+
+    `progresso(feitas, total)`: chamada depois de cada pagina, para a interface mostrar o
+    andamento. `parar_sem_leitor`: ao achar a primeira pagina que precisa do leitor de
+    imagem (e ele nao esta carregado), para ali. Quem chama vai carregar o leitor e ler
+    tudo de novo; ler o resto agora seria trabalho jogado fora (no Sambrass, 113 paginas).
     """
     imagem = e_imagem(dados)
     pixels = None
@@ -1357,6 +1363,8 @@ def anotar_bytes(dados, sistema="letras", limpar=False, cor=(0, 0, 0), saida="pd
             lidos = ler_pagina_como_imagem(pg, sistema)
             if lidos is None:
                 falta_leitor = True
+                if parar_sem_leitor:
+                    break
             elif lidos:
                 rotulos, paginas_em_imagem = lidos, paginas_em_imagem + 1
         existentes_tot += len(existentes)
@@ -1381,6 +1389,8 @@ def anotar_bytes(dados, sistema="letras", limpar=False, cor=(0, 0, 0), saida="pd
                               "x0": round(p["x0"], 2), "y": round(p["y"], 2)})
         total += len(rotulos)
         por_pagina.append(len(rotulos))
+        if progresso is not None:
+            progresso(pg.number + 1, len(doc))
     paginas = [{"largura": round(p.rect.width, 2), "altura": round(p.rect.height, 2)}
                for p in doc]
     if saida == "imagem":
