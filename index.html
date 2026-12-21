@@ -559,7 +559,7 @@
      que o PDF estampa, entao o overlay mostra o resultado de verdade. */
   /* a MESMA fonte que o PDF estampa (DejaVu Sans recortada), para o editor mostrar o
      resultado de verdade, com sustenido e bemol do tamanho da letra */
-  @font-face { font-family: "NomesNota"; src: url("fonte_nomes.ttf?v=74"); }
+  @font-face { font-family: "NomesNota"; src: url("fonte_nomes.ttf?v=75"); }
   .palco svg text { fill: #111; font-family: "NomesNota", Helvetica, Arial, sans-serif;
                     pointer-events: none; }
   /* ALVO DE TOQUE: o nome tem ~8pt de altura, alvo pequeno demais para o dedo.
@@ -759,7 +759,7 @@
 
 </div>
 
-<script src="sax.js?v=74"></script>
+<script src="sax.js?v=75"></script>
 <script type="module">
 const $ = (s) => document.querySelector(s);
 const zona = $("#zona"), entrada = $("#arquivo"), lista = $("#lista");
@@ -842,7 +842,7 @@ if ("serviceWorker" in navigator) {
 // continua respondendo e mostra o andamento pagina a pagina. Aqui fica so o "telefone":
 // cada pedido vai com um id e a resposta volta com o mesmo id.
 let pyPromise = null;
-const V = "?v=74";
+const V = "?v=75";
 let aoProgresso = null;          // quem esta processando agora recebe o andamento
 
 function pegarPy() {
